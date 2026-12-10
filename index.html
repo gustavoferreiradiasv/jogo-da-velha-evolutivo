@@ -1,0 +1,1407 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Jogo da Velha Evolutivo — Neuroevolução Profunda</title>
+  <style>
+    * { box-sizing: border-box; font-family: "Segoe UI", system-ui, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #0f172a; color: #f8fafc; display: flex; justify-content: center; align-items: flex-start; padding: 18px; }
+    .container {
+      width: 100%; max-width: 1240px; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 20px;
+      background: #1e293b; border: 1px solid #334155; border-radius: 14px; padding: 20px; box-shadow: 0 18px 40px rgba(0,0,0,.4);
+    }
+    @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+    h1 { margin: 0 0 6px; font-size: 1.25rem; }
+    .sub { margin: 0 0 10px; font-size: .85rem; color: #94a3b8; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; margin-right: 8px; }
+    .badge.idle { background: #334155; color: #cbd5e1; }
+    .badge.running { background: #14532d; color: #86efac; }
+    .badge.paused { background: #713f12; color: #fde047; }
+    .board { display: grid; gap: 8px; background: #0f172a; padding: 12px; border-radius: 12px; border: 1px solid #334155; aspect-ratio: 1 / 1; max-width: 560px; }
+    .cell {
+      position: relative; background: #1e293b; border: 1px solid #334155; border-radius: 8px; display: flex;
+      align-items: center; justify-content: center; font-size: 1.9rem; font-weight: 800; overflow: hidden; user-select: none;
+    }
+    .cell.X { color: #38bdf8; } .cell.O { color: #f87171; }
+    .cell.BLOCK { background: #334155; color: #cbd5e1; font-size: 1.05rem; }
+    .cell.last { box-shadow: 0 0 0 2px #fde047 inset; }
+    .cell.win { background: #14532d; border-color: #22c55e; }
+    .cell.pick { box-shadow: 0 0 0 3px #fde047 inset; }
+    .cell.click { cursor: pointer; } .cell.click:hover { border-color: #fde047; }
+    .cf { font-size: .72rem; font-weight: 700; color: #e2e8f0; }
+    .board.n4 { gap: 6px; } .board.n4 .cell { font-size: 1.5rem; }
+    .board.n5 { gap: 5px; } .board.n5 .cell { font-size: 1.2rem; } .board.n5 .cf { font-size: .6rem; }
+    .panel { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+    .card { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 12px; font-size: .85rem; }
+    .card h2 { margin: 0 0 8px; font-size: .92rem; color: #cbd5e1; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+    .row:last-child { margin-bottom: 0; }
+    select, button {
+      background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 8px 10px; font-weight: 600; font-size: .82rem; cursor: pointer;
+    }
+    select { background: #1e293b; border: 1px solid #475569; min-width: 120px; }
+    button:hover:not(:disabled) { background: #1d4ed8; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    button.sec { background: #334155; } button.sec:hover:not(:disabled) { background: #475569; }
+    button.warn { background: #b45309; } button.warn:hover:not(:disabled) { background: #92400e; }
+    button.stop { background: #b91c1c; } button.go { background: #15803d; } button.go:hover:not(:disabled) { background: #166534; }
+    label.chk { display: flex; align-items: center; gap: 6px; font-size: .8rem; color: #cbd5e1; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+    .tabs button { background: #1e293b; border: 1px solid #334155; color: #94a3b8; padding: 7px 10px; }
+    .tabs button.on { background: #2563eb; color: #fff; border-color: #2563eb; }
+    .pane { display: none; flex-direction: column; gap: 10px; } .pane.on { display: flex; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 700px) { .grid2 { grid-template-columns: 1fr; } }
+    .desc-box { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 8px 10px; min-width: 0; }
+    .desc-title { font-weight: 700; margin-bottom: 6px; font-size: .82rem; }
+    .desc-title.x { color: #38bdf8; } .desc-title.o { color: #f87171; }
+    .desc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; font-size: .72rem; max-height: 430px; overflow-y: auto; }
+    .desc-item { background: #0f172a; border-left: 3px solid #475569; padding: 5px 7px; border-radius: 4px; line-height: 1.35; }
+    .desc-item.x { border-left-color: #38bdf8; } .desc-item.o { border-left-color: #f87171; }
+    .muted { color: #94a3b8; } .ok { color: #4ade80; font-weight: 700; } .elite { color: #38bdf8; font-weight: 700; }
+    .test { color: #fbbf24; font-weight: 700; } .bad { color: #94a3b8; font-weight: 700; }
+    .bar-row { margin-bottom: 9px; }
+    .bar-label { display: flex; justify-content: space-between; font-size: .8rem; margin-bottom: 3px; }
+    .bar { height: 10px; background: #1e293b; border-radius: 6px; overflow: hidden; border: 1px solid #334155; }
+    .bar-fill { height: 100%; width: 0; transition: width .25s; } .bar-fill.x { background: #38bdf8; } .bar-fill.o { background: #f87171; }
+    .bar-note { font-size: .72rem; color: #94a3b8; margin-top: 2px; }
+    .hl { color: #fde047; font-weight: 700; }
+    .banner { background: #14532d; border: 1px solid #22c55e; color: #bbf7d0; padding: 8px 10px; border-radius: 8px; font-weight: 700; margin-top: 8px; }
+    .status { margin: 10px 0 0; font-size: .85rem; color: #e2e8f0; min-height: 1.3em; }
+    .legend { font-size: .76rem; color: #94a3b8; margin: 8px 0 0; line-height: 1.45; }
+    canvas#chart { width: 100%; height: 210px; display: block; background: #1e293b; border: 1px solid #334155; border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: .74rem; }
+    th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #334155; }
+    th { color: #94a3b8; font-weight: 600; position: sticky; top: 0; background: #0f172a; }
+    .scroll { max-height: 300px; overflow: auto; }
+    .log { height: 330px; overflow-y: auto; font-family: Consolas, monospace; font-size: .74rem; color: #cbd5e1; line-height: 1.45; }
+    .log-phase { color: #fde047; font-weight: 700; } .log-champ { color: #7dd3fc; } .log-mile { color: #4ade80; font-weight: 700; }
+    .info { font-size: .78rem; color: #cbd5e1; line-height: 1.55; }
+    .info code { background: #1e293b; padding: 1px 5px; border-radius: 4px; color: #fde047; }
+    h3 { margin: 6px 0; font-size: .82rem; color: #94a3b8; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <!-- ================= COLUNA ESQUERDA ================= -->
+    <div>
+      <h1>Jogo da Velha Evolutivo — IA A × IA B</h1>
+      <p class="sub"><span id="stateBadge" class="badge idle">Aguardando início</span><span id="phaseLabel"></span></p>
+      <div class="row">
+        <button id="btnRun" class="go">▶ Iniciar</button>
+        <button id="btnStepMove" class="sec">Avançar 1 jogada</button>
+        <button id="btnStepGen" class="sec">Avançar 1 geração</button>
+        <select id="speed">
+          <option value="1" selected>Velocidade 1x</option>
+          <option value="10">10x</option>
+          <option value="50">50x</option>
+          <option value="turbo">Modo Treino Turbo</option>
+        </select>
+      </div>
+      <div id="board" class="board"></div>
+      <p class="status" id="status"></p>
+      <p class="legend">
+        <span style="color:#38bdf8">X</span> = Rede A (ofensiva) · <span style="color:#f87171">O</span> = Rede B (defensiva) · ■ = bloqueio.
+        Percentuais nas casas livres = confiança (softmax) da rede que joga; borda amarela = casa escolhida.
+        <label class="chk" style="display:inline-flex;margin-left:6px"><input type="checkbox" id="chkConf" checked /> mostrar confiança</label>
+      </p>
+
+      <div class="card" style="margin-top:12px">
+        <h2>Gerações</h2>
+        <div class="row" style="gap:18px">
+          <div>Na fase atual: <b id="genPhase" class="hl">0</b></div>
+          <div>Total geral: <b id="genTotal">0</b></div>
+        </div>
+        <div class="muted" id="lastTally" style="font-size:.75rem">—</div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h2>Adaptação (janela móvel das últimas 10 gerações)</h2>
+        <div class="bar-row">
+          <div class="bar-label"><span>Rede A · % de vitórias</span><b id="adA">—</b></div>
+          <div class="bar"><div class="bar-fill x" id="barA"></div></div>
+          <div class="bar-note" id="noteA"></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label"><span>Rede B · % de partidas sem perder</span><b id="adB">—</b></div>
+          <div class="bar"><div class="bar-fill o" id="barB"></div></div>
+          <div class="bar-note" id="noteB"></div>
+        </div>
+        <div class="muted" style="font-size:.72rem">Medido contra um jogador aleatório, em partidas espelhadas. O teste não participa do treino.</div>
+        <div id="banner" class="banner" style="display:none"></div>
+      </div>
+    </div>
+
+    <!-- ================= COLUNA DIREITA ================= -->
+    <div class="panel">
+      <div class="tabs" id="tabs">
+        <button data-tab="lab" class="on">Laboratório</button>
+        <button data-tab="lin">Linhagem</button>
+        <button data-tab="hall">Hall da Fama</button>
+        <button data-tab="evo">Gráfico &amp; Fases</button>
+        <button data-tab="arena">Arena</button>
+        <button data-tab="log">Registro</button>
+      </div>
+
+      <!-- Laboratório -->
+      <div class="pane on" id="pane-lab">
+        <div class="card">
+          <h2>Fases base (troca 100% manual)</h2>
+          <div class="row">
+            <select id="phaseSel">
+              <option value="1">Fase 1 · 3x3 clássico (3 em linha)</option>
+              <option value="2">Fase 2 · 3x3 + 1 bloqueio por partida</option>
+              <option value="3">Fase 3 · 3x3 + 2 bloqueios</option>
+              <option value="4">Fase 4 · 4x4 (3 em linha)</option>
+              <option value="5">Fase 5 · 4x4 (4 em linha + bloqueio)</option>
+              <option value="6">Fase 6 · 5x5 (4 em linha + bloqueios)</option>
+            </select>
+            <button id="btnPhase">Aplicar fase</button>
+            <button id="btnBlock" class="sec">+ Bloqueio extra</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Modificadores e regras extras</h2>
+          <div class="row">
+            <label class="chk"><input type="checkbox" id="chkSab" /> Sabotador, a cada</label>
+            <select id="selSabN"><option>3</option><option selected>4</option><option>5</option><option>6</option></select>
+            <span class="muted">jogadas:</span>
+            <select id="selSabType"><option value="block">bloqueia uma casa livre</option><option value="remove">remove uma peça</option></select>
+          </div>
+          <div class="row">
+            <label class="chk"><input type="checkbox" id="chkDyn" /> Bloqueios dinâmicos, mudam a cada</label>
+            <select id="selDynX"><option>2</option><option selected>3</option><option>4</option><option>5</option></select>
+            <span class="muted">jogadas</span>
+          </div>
+          <div class="row">
+            <label class="chk"><input type="checkbox" id="chkDecay" /> Decaimento: máximo de peças por jogador</label>
+            <select id="selDecayK"><option>3</option><option>4</option></select>
+            <span class="muted">(nunca menor que o nº para vencer)</span>
+          </div>
+          <div class="row">
+            <span class="muted">Handicap:</span>
+            <select id="selHandicap">
+              <option value="alt">Espelhado (alterna quem começa)</option>
+              <option value="A2">A sempre joga em 2º</option>
+              <option value="B2">B sempre joga em 2º</option>
+            </select>
+            <span class="muted">Adaptação total a partir de:</span>
+            <select id="selThr"><option value="80">80%</option><option value="85">85%</option><option value="90" selected>90%</option><option value="95">95%</option></select>
+          </div>
+          <div class="row"><button id="btnMods">Aplicar modificadores (nova rodada)</button></div>
+        </div>
+        <div class="card">
+          <h2>Genética e reinício</h2>
+          <div class="row">
+            <button id="btnPulse" class="warn">⚡ Pulso de mutação (3 gerações)</button>
+            <button id="btnCata" class="warn">☄ Catástrofe genética (renova 40%)</button>
+          </div>
+          <div class="row">
+            <button id="btnResetPhase" class="sec">Resetar apenas a fase atual</button>
+            <button id="btnResetAll" class="stop">Resetar simulação</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Cérebros (JSON)</h2>
+          <div class="row">
+            <button id="btnExport" class="sec">⬇ Exportar campeãs</button>
+            <button id="btnImport" class="sec">⬆ Importar JSON</button>
+            <input type="file" id="fileImport" accept=".json,application/json" style="display:none" />
+            <button id="btnSaveLS" class="sec">Salvar no navegador</button>
+            <button id="btnLoadLS" class="sec">Carregar do navegador</button>
+          </div>
+        </div>
+        <div class="card"><h2>As redes</h2><div class="info" id="archInfo"></div></div>
+      </div>
+
+      <!-- Linhagem -->
+      <div class="pane" id="pane-lin">
+        <div class="card">
+          <h2>Últimos descendentes avaliados</h2>
+          <div class="grid2">
+            <div class="desc-box"><div class="desc-title x">Rede A (X) · ofensiva</div><ul class="desc-list" id="listA"></ul></div>
+            <div class="desc-box"><div class="desc-title o">Rede B (O) · defensiva</div><ul class="desc-list" id="listB"></ul></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Hall da Fama -->
+      <div class="pane" id="pane-hall">
+        <div class="card">
+          <h2>Campeãs de todas as épocas</h2>
+          <div class="scroll"><table id="hallTable"></table></div>
+        </div>
+        <div class="card">
+          <h2>Duelo de Épocas</h2>
+          <div class="row">
+            <select id="hallSel" style="flex:1"></select>
+            <select id="hallN"><option>20</option><option selected>40</option><option>100</option></select>
+          </div>
+          <div class="row">
+            <button id="btnEpoch">Testar contra a campeã atual</button>
+            <button id="btnRestore" class="sec">Restaurar na população</button>
+          </div>
+          <div class="info" id="hallOut"></div>
+        </div>
+      </div>
+
+      <!-- Gráfico & fases -->
+      <div class="pane" id="pane-evo">
+        <div class="card">
+          <h2>Evolução por geração (população A × população B, média móvel de 5)</h2>
+          <canvas id="chart" width="900" height="260"></canvas>
+          <div class="muted" style="font-size:.72rem;margin-top:4px">
+            <span style="color:#38bdf8">━</span> Vitórias A · <span style="color:#cbd5e1">━</span> Velha · <span style="color:#f87171">━</span> Vitórias B ·
+            <span style="color:#fde047">┆</span> mudança de fase/regra
+          </div>
+        </div>
+        <div class="card">
+          <h2>Histórico por fase / desafio</h2>
+          <div class="scroll"><table id="phaseTable"></table></div>
+        </div>
+      </div>
+
+      <!-- Arena -->
+      <div class="pane" id="pane-arena">
+        <div class="card">
+          <h2>Arena de teste (não afeta as gerações)</h2>
+          <div class="row">
+            <select id="selArenaOpp">
+              <option value="A">Enfrentar a Campeã A (você joga de O)</option>
+              <option value="B">Enfrentar a Campeã B (você joga de X)</option>
+            </select>
+            <select id="selArenaStart"><option value="human">Eu começo</option><option value="ai">A IA começa</option></select>
+            <button id="btnArena">Nova partida</button>
+          </div>
+          <div id="arenaBoard" class="board" style="margin-top:6px;max-width:420px"></div>
+          <p class="status" id="arenaMsg">Clique em “Nova partida”. Iniciar a arena pausa a simulação.</p>
+        </div>
+      </div>
+
+      <!-- Registro -->
+      <div class="pane" id="pane-log">
+        <div class="card">
+          <h2>Registro cronológico</h2>
+          <div class="row">
+            <select id="logFilter">
+              <option value="all">Tudo</option>
+              <option value="gen">Gerações</option>
+              <option value="champ">Trocas de campeã</option>
+              <option value="phase">Fases e regras</option>
+              <option value="mile">Marcos de adaptação</option>
+            </select>
+          </div>
+          <div class="log" id="log"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+
+  /* =====================================================================
+   *  1. HIPERPARÂMETROS
+   * ===================================================================== */
+  const HID = [64, 48, 32];     // camadas ocultas (preservadas ao trocar o tamanho do tabuleiro)
+  const LEAK = 0.05;            // inclinação do LeakyReLU
+  const NCH = 5;                // canais espaciais: minhas | oponente | livres | bloqueios | "some no próximo lance"
+  const NCTX = 3;               // escalares de contexto: relógio do sabotador | relógio dos blocos | uso do decaimento
+  const POP = 32, ELITE = 3, TOUR = 3;
+  const OPP_GAMES = 16, RAND_GAMES = 6;   // partidas por indivíduo/geração (6 contra um parceiro aleatório)
+  const EPS_TRAIN = 0.05;       // exploração durante o treino
+  const P_CROSS = 0.75, BASE_PM = 0.03, SIG_MIN = 0.004, SIG_MAX = 0.35;
+  const BENCH = 60;             // partidas do teste de adaptação por geração
+  const WINDOW = 10;            // janela móvel de adaptação
+  const HALL_OPP = 12;          // campeãs antigas usadas como adversárias
+  const HALL_MAX = 300;
+
+  const PHASES = {
+    '1': { label: 'F1 · 3x3 clássico',             N: 3, win: 3, blocks: 0 },
+    '2': { label: 'F2 · 3x3 + 1 bloqueio',         N: 3, win: 3, blocks: 1 },
+    '3': { label: 'F3 · 3x3 + 2 bloqueios',        N: 3, win: 3, blocks: 2 },
+    '4': { label: 'F4 · 4x4 (3 em linha)',         N: 4, win: 3, blocks: 0 },
+    '5': { label: 'F5 · 4x4 (4 em linha + bloqueio)', N: 4, win: 4, blocks: 1 },
+    '6': { label: 'F6 · 5x5 (4 em linha + bloqueios)', N: 5, win: 4, blocks: 2 }
+  };
+
+  const rint = n => Math.floor(Math.random() * n);
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  function gauss() {
+    let u = 0, v = 0;
+    while (!u) u = Math.random();
+    while (!v) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  /* =====================================================================
+   *  2. AMBIENTE (somente regras do jogo — nenhuma "tática" aqui)
+   * ===================================================================== */
+  let cfg = null;                       // tabuleiro/fase atual
+  const mods = {                        // regras extras aplicadas
+    sab: { on: false, n: 4, type: 'block' },
+    dyn: { on: false, x: 3 },
+    decay: { on: false, k: 3 },
+    handicap: 'alt'
+  };
+  const decayK = () => Math.max(mods.decay.k, cfg.win);
+
+  function buildCfg(key, nBlocks) {
+    const p = PHASES[key], N = p.N, win = p.win, lines = [];
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+      const cells = []; let ok = true;
+      for (let k = 0; k < win; k++) {
+        const rr = r + dr * k, cc = c + dc * k;
+        if (rr < 0 || rr >= N || cc < 0 || cc >= N) { ok = false; break; }
+        cells.push(rr * N + cc);
+      }
+      if (ok) lines.push(cells);
+    }
+    const byCell = Array.from({ length: N * N }, () => []);
+    lines.forEach((L, i) => L.forEach(c => byCell[c].push(i)));
+    return { key, label: p.label, N, n2: N * N, win, baseBlocks: p.blocks, nBlocks, lines, byCell };
+  }
+
+  // bloqueios sorteados a cada partida, garantindo que ainda existam linhas possíveis
+  function emptyBoard() {
+    const b = new Array(cfg.n2).fill(0);
+    const nb = cfg.nBlocks;
+    if (nb <= 0) return b;
+    for (let t = 0; t < 40; t++) {
+      b.fill(0);
+      for (let k = 0; k < nb;) { const c = rint(cfg.n2); if (b[c] === 0) { b[c] = 3; k++; } }
+      let ok = 0;
+      for (const L of cfg.lines) {
+        let free = true;
+        for (const c of L) if (b[c] === 3) { free = false; break; }
+        if (free && ++ok >= 2) return b;
+      }
+    }
+    return b;
+  }
+
+  const newGame = () => ({ b: emptyBoard(), q: { 1: [], 2: [] }, ply: 0 });
+  const freeCells = b => { const f = []; for (let c = 0; c < b.length; c++) if (b[c] === 0) f.push(c); return f; };
+  const hasFree = b => { for (let c = 0; c < b.length; c++) if (b[c] === 0) return true; return false; };
+
+  function wonAt(b, m, p) {
+    for (const li of cfg.byCell[m]) {
+      const L = cfg.lines[li];
+      let ok = true;
+      for (let k = 0; k < L.length; k++) if (b[L[k]] !== p) { ok = false; break; }
+      if (ok) return L;
+    }
+    return null;
+  }
+
+  function sabotage(g) {
+    const b = g.b;
+    if (mods.sab.type === 'block') {
+      const fr = freeCells(b);
+      if (fr.length > 1) { const c = fr[rint(fr.length)]; b[c] = 3; return `Sabotador bloqueou a casa ${c + 1}`; }
+    } else {
+      const oc = [];
+      for (let c = 0; c < b.length; c++) if (b[c] === 1 || b[c] === 2) oc.push(c);
+      if (oc.length) {
+        const c = oc[rint(oc.length)], p = b[c];
+        b[c] = 0; g.q[p] = g.q[p].filter(x => x !== c);
+        return `Sabotador removeu a peça da casa ${c + 1}`;
+      }
+    }
+    return null;
+  }
+
+  function relocateBlocks(g) {
+    const b = g.b, bl = [];
+    for (let c = 0; c < b.length; c++) if (b[c] === 3) bl.push(c);
+    if (!bl.length) return null;
+    bl.forEach(c => { b[c] = 0; });
+    bl.forEach(() => { const fr = freeCells(b); b[fr[rint(fr.length)]] = 3; });
+    return 'Os bloqueios mudaram de lugar';
+  }
+
+  // Única porta de entrada para qualquer jogada (treino, demonstração e arena)
+  function applyMove(g, piece, m) {
+    const b = g.b;
+    b[m] = piece; g.q[piece].push(m);
+    if (mods.decay.on && g.q[piece].length > decayK()) b[g.q[piece].shift()] = 0;   // peça mais antiga some
+    g.ply++;
+    const L = wonAt(b, m, piece);
+    if (L) return { done: true, winner: piece, line: L, ev: '' };
+    let ev = '';
+    if (mods.sab.on && g.ply % mods.sab.n === 0) ev = sabotage(g) || ev;
+    if (mods.dyn.on && g.ply % mods.dyn.x === 0) ev = relocateBlocks(g) || ev;
+    if (!hasFree(b) || g.ply >= 4 * cfg.n2 + 12) return { done: true, winner: 0, line: null, ev };
+    return { done: false, ev };
+  }
+
+  const starterFor = i => mods.handicap === 'A2' ? 2 : mods.handicap === 'B2' ? 1 : (i % 2 === 0 ? 1 : 2);
+
+  /* ---- Auxiliares usados SOMENTE para calcular fitness (nunca entram na rede) ---- */
+  function threatCount(b, p) {          // linhas onde p está a 1 peça de vencer
+    let t = 0;
+    for (const L of cfg.lines) {
+      let m = 0, e = 0;
+      for (const c of L) { const v = b[c]; if (v === p) m++; else if (v === 0) e++; else { m = -99; break; } }
+      if (m === cfg.win - 1 && e === 1) t++;
+    }
+    return t;
+  }
+  function isThreatCell(b, cell, p) {   // jogar em 'cell' neutraliza uma ameaça de p?
+    for (const li of cfg.byCell[cell]) {
+      let ok = true;
+      for (const c of cfg.lines[li]) if (c !== cell && b[c] !== p) { ok = false; break; }
+      if (ok) return true;
+    }
+    return false;
+  }
+
+  /* =====================================================================
+   *  3. REDE NEURAL PROFUNDA (MLP em Float32Array)
+   *     entrada: 5 canais × N² + 3 escalares de contexto
+   *     camadas: entrada → 64 → 48 → 32 → N²   (LeakyReLU; saída linear)
+   * ===================================================================== */
+  let SIZES, OFFS, GENOME, BUFS, XIN;
+
+  function archFor(N) {
+    const n2 = N * N, sizes = [NCH * n2 + NCTX, ...HID, n2], offs = [];
+    let o = 0;
+    for (let l = 0; l < sizes.length - 1; l++) { offs.push(o); o += sizes[l + 1] * sizes[l] + sizes[l + 1]; }
+    return { N, sizes, offs, genome: o };
+  }
+  function setArch(N) {
+    const a = archFor(N);
+    SIZES = a.sizes; OFFS = a.offs; GENOME = a.genome;
+    BUFS = SIZES.slice(1).map(n => new Float32Array(n));
+    XIN = new Float32Array(SIZES[0]);
+  }
+
+  // He nas camadas com LeakyReLU, Xavier na saída linear; viés = 0
+  function initGenome(scale = 1) {
+    const w = new Float32Array(GENOME), L = SIZES.length - 1;
+    for (let l = 0; l < L; l++) {
+      const nIn = SIZES[l], nOut = SIZES[l + 1];
+      const sd = Math.sqrt((l === L - 1 ? 1 : 2) / nIn) * scale;
+      for (let k = 0, e = nIn * nOut; k < e; k++) w[OFFS[l] + k] = gauss() * sd;
+    }
+    return w;
+  }
+
+  function encode(g, p) {
+    const n2 = cfg.n2, b = g.b, X = XIN;
+    X.fill(0);
+    for (let c = 0; c < n2; c++) {
+      const v = b[c];
+      if (v === 0) X[2 * n2 + c] = 1;
+      else if (v === 3) X[3 * n2 + c] = 1;
+      else if (v === p) X[c] = 1;
+      else X[n2 + c] = 1;
+    }
+    const base = NCH * n2;
+    if (mods.decay.on) {
+      const K = decayK(), qm = g.q[p], qo = g.q[3 - p];
+      if (qm.length >= K) X[4 * n2 + qm[0]] = 1;      // minha peça que some se eu jogar
+      if (qo.length >= K) X[4 * n2 + qo[0]] = -1;     // peça do oponente que some se ele jogar
+      X[base + 2] = qm.length / K;
+    }
+    if (mods.sab.on) X[base] = (g.ply % mods.sab.n) / mods.sab.n;
+    if (mods.dyn.on) X[base + 1] = (g.ply % mods.dyn.x) / mods.dyn.x;
+  }
+
+  function forward(w) {
+    let inp = XIN;
+    const L = SIZES.length - 1;
+    for (let l = 0; l < L; l++) {
+      const nIn = SIZES[l], nOut = SIZES[l + 1], off = OFFS[l], bo = off + nOut * nIn;
+      const out = BUFS[l], lin = l === L - 1;
+      for (let o = 0; o < nOut; o++) {
+        let s = w[bo + o];
+        const base = off + o * nIn;
+        for (let i = 0; i < nIn; i++) s += w[base + i] * inp[i];
+        out[o] = lin ? s : (s > 0 ? s : LEAK * s);
+      }
+      inp = out;
+    }
+    return inp;
+  }
+
+  // O ambiente só informa quais casas estão livres; a escolha é inteiramente da rede.
+  function pickMove(ind, g, p, eps) {
+    const b = g.b, n2 = cfg.n2;
+    if (eps > 0 && Math.random() < eps) { const fr = freeCells(b); return fr[rint(fr.length)]; }
+    encode(g, p);
+    const out = forward(ind.w);
+    let best = -1, bv = -Infinity;
+    for (let c = 0; c < n2; c++) if (b[c] === 0 && out[c] > bv) { bv = out[c]; best = c; }
+    return best;
+  }
+
+  function policy(ind, g, p) {
+    const b = g.b, n2 = cfg.n2;
+    encode(g, p);
+    const out = forward(ind.w);
+    let best = -1, mx = -Infinity;
+    for (let c = 0; c < n2; c++) if (b[c] === 0 && out[c] > mx) { mx = out[c]; best = c; }
+    const conf = new Float32Array(n2);
+    let sum = 0;
+    for (let c = 0; c < n2; c++) if (b[c] === 0) { conf[c] = Math.exp(out[c] - mx); sum += conf[c]; }
+    for (let c = 0; c < n2; c++) conf[c] /= sum || 1;
+    return { best, conf };
+  }
+
+  // Adapta o genoma a outro tamanho de tabuleiro: copia entradas/saídas por (linha, coluna)
+  // e mantém integralmente as camadas ocultas. Casas novas começam com pesos pequenos.
+  function remapGenome(w, old, newN) {
+    const nw = initGenome(0.3);
+    const oN = old.N, on2 = oN * oN, nn2 = newN * newN, L = SIZES.length - 1;
+    const mapIn = i => {
+      if (i >= NCH * nn2) return NCH * on2 + (i - NCH * nn2);          // escalares de contexto
+      const ch = Math.floor(i / nn2), rem = i % nn2, r = Math.floor(rem / newN), c = rem % newN;
+      return (r >= oN || c >= oN) ? -1 : ch * on2 + r * oN + c;
+    };
+    const mapOut = o => { const r = Math.floor(o / newN), c = o % newN; return (r >= oN || c >= oN) ? -1 : r * oN + c; };
+    for (let l = 0; l < L; l++) {
+      const nInN = SIZES[l], nOutN = SIZES[l + 1], nInO = old.sizes[l], nOutO = old.sizes[l + 1];
+      for (let o = 0; o < nOutN; o++) {
+        const oo = l === L - 1 ? mapOut(o) : o;
+        if (oo < 0) continue;
+        for (let i = 0; i < nInN; i++) {
+          const ii = l === 0 ? mapIn(i) : i;
+          if (ii < 0) continue;
+          nw[OFFS[l] + o * nInN + i] = w[old.offs[l] + oo * nInO + ii];
+        }
+        nw[OFFS[l] + nOutN * nInN + o] = w[old.offs[l] + nOutO * nInO + oo];
+      }
+    }
+    return nw;
+  }
+
+  /* =====================================================================
+   *  4. PARTIDAS E FITNESS
+   * ===================================================================== */
+  const RANDOM_PARTNER = { rand: true, mvT: g => { const fr = freeCells(g.b); return fr[rint(fr.length)]; } };
+
+  // Peça 1 = Rede A (X), peça 2 = Rede B (O). 'starter' diz quem abre.
+  function playGame(mvA, mvB, starter) {
+    const g = newGame();
+    let piece = starter, threatA = 0, blocksB = 0;
+    for (;;) {
+      const m = piece === 1 ? mvA(g, 1) : mvB(g, 2);
+      if (piece === 2 && isThreatCell(g.b, m, 1)) blocksB++;
+      const r = applyMove(g, piece, m);
+      if (piece === 1) { const t = threatCount(g.b, 1); if (t > threatA) threatA = t; }
+      if (r.done) return { winner: r.winner, moves: g.ply, threatA, blocksB, line: r.line };
+      piece = 3 - piece;
+    }
+  }
+
+  // A (ofensiva): vitórias rápidas valem muito, várias linhas de ataque somam, empate vale pouco, derrota pune
+  function scoreA(r) {
+    const atk = 0.12 * Math.min(r.threatA, 3);
+    if (r.winner === 1) return 3 + 0.5 * Math.max(0, 1 - r.moves / cfg.n2) + atk;
+    return (r.winner === 0 ? 0.4 : -1) + atk;
+  }
+  // B (defensiva): empate vale muito, neutralizar ameaças soma, vencer (contra-ataque) vale mais, derrota pune
+  function scoreB(r) {
+    const def = 0.12 * Math.min(r.blocksB, 3);
+    return (r.winner === 2 ? 3.5 : r.winner === 0 ? 2.5 : -1) + def;
+  }
+
+  /* =====================================================================
+   *  5. POPULAÇÕES
+   * ===================================================================== */
+  function mkSide(tag) {
+    return { tag, pop: [], champ: null, hall: [], reign: null, recs: [], sorted: [], stagn: 0, mm: 1, bench: null, kGen: -1, k: 0 };
+  }
+  const A = mkSide('A'), B = mkSide('B');
+  let gen = 0, gensTotal = 0, pulseLeft = 0;
+
+  function nextId(side) {
+    if (side.kGen !== gen) { side.kGen = gen; side.k = 0; }
+    return `${side.tag}-G${gen}f${++side.k}`;
+  }
+  function mkInd(id, w, sigma, rec) {
+    const ind = { id, w, sigma, fit: 0, rec, gw: 0, gd: 0, gl: 0 };
+    ind.mvT = (g, p) => pickMove(ind, g, p, EPS_TRAIN);
+    ind.mvG = (g, p) => pickMove(ind, g, p, 0);
+    return ind;
+  }
+  const newInd = (side, w, sigma, rec) => mkInd(nextId(side), w, sigma, rec);
+
+  function initSide(side) {
+    side.recs = []; side.hall = []; side.sorted = []; side.reign = null;
+    side.stagn = 0; side.mm = 1; side.bench = null; side.kGen = -1; side.k = 0;
+    side.pop = [];
+    for (let i = 0; i < POP; i++) side.pop.push(newInd(side, initGenome(1), 0.08, null));
+    side.champ = side.pop[0];
+  }
+
+  function pickOpps(opp) {
+    const list = [];
+    for (let i = 0; i < 3; i++) list.push(opp.champ);
+    const past = opp.hall.slice(-HALL_OPP);
+    for (let i = 0; i < 2; i++) list.push(past.length ? past[rint(past.length)].ind : opp.champ);
+    for (let i = 0; i < RAND_GAMES; i++) list.push(RANDOM_PARTNER);
+    while (list.length < OPP_GAMES) list.push(opp.pop[rint(opp.pop.length)]);
+    return list;
+  }
+
+  function evaluateSide(side, opps, isA) {
+    const tl = { a: 0, d: 0, b: 0 }, mine = isA ? 1 : 2;
+    for (const ind of side.pop) {
+      let s = 0; ind.gw = ind.gd = ind.gl = 0;
+      for (let i = 0; i < opps.length; i++) {
+        const o = opps[i], st = starterFor(i);
+        const r = isA ? playGame(ind.mvT, o.mvT, st) : playGame(o.mvT, ind.mvT, st);
+        s += isA ? scoreA(r) : scoreB(r);
+        if (r.winner === mine) ind.gw++; else if (r.winner === 0) ind.gd++; else ind.gl++;
+        if (isA && !o.rand) { if (r.winner === 1) tl.a++; else if (r.winner === 2) tl.b++; else tl.d++; }
+      }
+      ind.fit = s / opps.length;
+    }
+    return tl;
+  }
+
+  function closeReign(side) {
+    const r = side.reign;
+    if (!r) return;
+    side.hall.push({ id: r.ind.id, ind: r.ind, side: side.tag, from: r.from, to: gen, phase: r.phaseStart,
+                     phaseEnd: r.phaseEnd, fit: r.bestFit, W: r.W, D: r.D, L: r.L, gens: r.gens, current: false });
+    if (side.hall.length > HALL_MAX) side.hall.shift();
+    side.reign = null;
+  }
+
+  function judge(side) {
+    const sorted = [...side.pop].sort((a, b) => b.fit - a.fit);
+    side.sorted = sorted;
+    const pool = Math.ceil(POP / 2);
+    sorted.forEach((ind, rank) => {
+      const r = ind.rec;
+      if (r && !r.done) {
+        r.done = true; r.fit = ind.fit;
+        r.status = rank === 0 ? 'ASSUMIU CAMPEÃ' : rank < ELITE ? 'ELITE' : rank < pool ? 'SELECIONADO' : 'DESCARTADO';
+      }
+    });
+    const top = sorted[0], prev = side.champ;
+    side.champ = top;
+    if (top !== prev) {
+      side.stagn = 0; side.mm = 1;
+      if (top.rec) log(`G${gen}: ${top.id} (${top.rec.parents.join(' × ')}) assumiu a Rede ${side.tag} · fitness ${top.fit.toFixed(2)} · ${top.rec.mut} sinapses mutadas.`, 'champ', 'log-champ');
+    } else {
+      side.stagn++;
+      if (side.stagn % 15 === 0 && side.mm < 4) {
+        side.mm = Math.min(4, side.mm * 1.3);
+        log(`G${gen}: Rede ${side.tag} estagnada há ${side.stagn} gerações — mutação adaptativa ×${side.mm.toFixed(2)}.`, 'gen');
+      }
+    }
+    // reinado da campeã (Hall da Fama)
+    if (!side.reign || side.reign.ind !== top) {
+      closeReign(side);
+      side.reign = { ind: top, from: gen, phaseStart: seg.label, phaseEnd: seg.label, W: 0, D: 0, L: 0, gens: 0, bestFit: 0 };
+    }
+    const rg = side.reign;
+    rg.W += top.gw; rg.D += top.gd; rg.L += top.gl; rg.gens++; rg.phaseEnd = seg.label;
+    rg.bestFit = Math.max(rg.bestFit, top.fit);
+  }
+
+  const tournament = pool => {
+    let best = pool[rint(pool.length)];
+    for (let i = 1; i < TOUR; i++) { const c = pool[rint(pool.length)]; if (c.fit > best.fit) best = c; }
+    return best;
+  };
+
+  // crossover por neurônio: cada neurônio (linha de pesos + viés) vem de um dos pais
+  function crossover(a, b, out) {
+    let fromB = 0;
+    const L = SIZES.length - 1;
+    for (let l = 0; l < L; l++) {
+      const nIn = SIZES[l], nOut = SIZES[l + 1], off = OFFS[l], bo = off + nOut * nIn;
+      for (let o = 0; o < nOut; o++) {
+        const src = Math.random() < 0.5 ? a : b;
+        if (src === b) fromB += nIn + 1;
+        const base = off + o * nIn;
+        for (let i = 0; i < nIn; i++) out[base + i] = src[base + i];
+        out[bo + o] = src[bo + o];
+      }
+    }
+    return fromB;
+  }
+
+  function makeChild(side, p1, p2, boost) {
+    const w = new Float32Array(GENOME);
+    const cross = p1 !== p2 && Math.random() < P_CROSS;
+    const x2 = cross ? crossover(p1.w, p2.w, w) : (w.set(p1.w), 0);
+    let sigma = cross ? Math.sqrt(p1.sigma * p2.sigma) : p1.sigma;
+    sigma = clamp(sigma * Math.exp(0.35 * gauss()), SIG_MIN, SIG_MAX);          // σ auto-adaptativo
+    const pm = Math.min(0.5, BASE_PM * (boost ? 5 : 1) * Math.sqrt(side.mm));
+    const sg = Math.min(1, sigma * (boost ? 2.5 : 1) * side.mm);
+    let ch = 0;
+    for (let i = 0; i < GENOME; i++) if (Math.random() < pm) { w[i] += gauss() * sg; ch++; }
+    const rec = { id: '', parents: cross ? [p1.id, p2.id] : [p1.id], kind: cross ? 'cross' : 'clone', gen, phase: seg.label,
+                  mut: ch, x2, sg, fit: null, status: 'EM AVALIAÇÃO', done: false };
+    const ind = newInd(side, w, sigma, rec);
+    rec.id = ind.id;
+    side.recs.push(rec);
+    if (side.recs.length > 400) side.recs.shift();
+    return ind;
+  }
+
+  function immigrant(side, why) {
+    const rec = { id: '', parents: [why], kind: 'imm', gen, phase: seg.label, mut: GENOME, x2: 0, sg: 0, fit: null, status: 'EM AVALIAÇÃO', done: false };
+    const ind = newInd(side, initGenome(1), 0.08, rec);
+    rec.id = ind.id; side.recs.push(rec);
+    return ind;
+  }
+
+  function breed(side, boost) {
+    const sorted = side.sorted, pool = sorted.slice(0, Math.ceil(POP / 2));
+    const next = sorted.slice(0, ELITE);
+    let imm = boost ? Math.round(POP * 0.12) : 0;
+    while (next.length < POP) {
+      if (imm-- > 0) next.push(immigrant(side, 'imigrante (pulso)'));
+      else next.push(makeChild(side, tournament(pool), tournament(pool), boost));
+    }
+    side.pop = next;
+  }
+
+  function catastrophe() {
+    for (const side of [A, B]) {
+      const arr = side.sorted.length ? [...side.sorted] : [...side.pop];
+      const keep = Math.ceil(POP * 0.6), dead = new Set(arr.slice(keep));
+      side.pop = side.pop.filter(i => !dead.has(i));
+      while (side.pop.length < POP) side.pop.push(immigrant(side, 'imigrante (catástrofe)'));
+    }
+    log(`☄ Catástrofe genética: 40% de cada população substituídos por indivíduos aleatórios (campeãs preservadas).`, 'phase', 'log-phase');
+    renderAll();
+  }
+
+  /* =====================================================================
+   *  6. TESTE DE ADAPTAÇÃO (apenas mede) E GERAÇÃO
+   * ===================================================================== */
+  function benchmark() {
+    let aw = 0, bn = 0;
+    for (let i = 0; i < BENCH; i++) {
+      const st = starterFor(i);
+      if (playGame(A.champ.mvG, RANDOM_PARTNER.mvT, st).winner === 1) aw++;
+      if (playGame(RANDOM_PARTNER.mvT, B.champ.mvG, st).winner !== 1) bn++;
+    }
+    A.bench = aw / BENCH; B.bench = bn / BENCH;
+    return { a: A.bench, b: B.bench };
+  }
+
+  const hist = [], marks = [];
+  let lastTally = null;
+  const thr = () => +$('selThr').value / 100;
+  const winMean = arr => { const s = arr.slice(-WINDOW); return s.length ? s.reduce((a, b) => a + b, 0) / s.length : null; };
+
+  function generation() {
+    gen++; gensTotal++; seg.gens++;
+    const boost = pulseLeft > 0;
+    if (boost) { pulseLeft--; if (!pulseLeft) log(`G${gen}: pulso de mutação encerrado após esta geração.`, 'gen'); }
+    const oppsA = pickOpps(B), oppsB = pickOpps(A);
+    const tl = evaluateSide(A, oppsA, true);
+    evaluateSide(B, oppsB, false);
+    judge(A); judge(B);
+    const bm = benchmark();
+    seg.wa.push(bm.a); seg.wb.push(bm.b);
+    const tot = tl.a + tl.d + tl.b || 1;
+    seg.tA += tl.a; seg.tD += tl.d; seg.tB += tl.b;
+    lastTally = { a: tl.a / tot, d: tl.d / tot, b: tl.b / tot };
+    hist.push({ g: gen, ...lastTally });
+    if (hist.length > 800) hist.shift();
+
+    // marcos de adaptação total (nunca trocam a fase sozinhos)
+    const T = thr();
+    if (seg.adaptA === null && seg.wa.length >= WINDOW && winMean(seg.wa) >= T) {
+      seg.adaptA = seg.gens;
+      log(`G${gen}: Rede A atingiu adaptação total em ${seg.gens} gerações nesta fase (${seg.label}).`, 'mile', 'log-mile');
+    }
+    if (seg.adaptB === null && seg.wb.length >= WINDOW && winMean(seg.wb) >= T) {
+      seg.adaptB = seg.gens;
+      log(`G${gen}: Rede B atingiu adaptação total em ${seg.gens} gerações nesta fase (${seg.label}).`, 'mile', 'log-mile');
+    }
+    if (!seg.done && seg.adaptA !== null && seg.adaptB !== null) {
+      seg.done = true;
+      log(`Adaptação Total Concluída — Aguardando próximo desafio manual. A simulação continua na fase atual.`, 'mile', 'log-mile');
+    }
+    log(`G${gen} concluída · A ${(tl.a / tot * 100).toFixed(0)}% / velha ${(tl.d / tot * 100).toFixed(0)}% / B ${(tl.b / tot * 100).toFixed(0)}% · fitness campeãs A ${A.champ.fit.toFixed(2)} · B ${B.champ.fit.toFixed(2)}${boost ? ' · ⚡pulso' : ''}`, 'gen');
+    breed(A, boost); breed(B, boost);
+  }
+
+  /* =====================================================================
+   *  7. SEGMENTOS (fase/regra) E INSTANTÂNEO PARA "RESETAR FASE"
+   * ===================================================================== */
+  let seg = null; const segs = [];
+
+  function modText() {
+    const p = [];
+    if (cfg.nBlocks !== cfg.baseBlocks) p.push(`${cfg.nBlocks} bloq.`);
+    if (mods.sab.on) p.push(`Sabotador(${mods.sab.type === 'block' ? 'bloqueia' : 'remove'}/${mods.sab.n})`);
+    if (mods.dyn.on) p.push(`Blocos móveis/${mods.dyn.x}`);
+    if (mods.decay.on) p.push(`Decaimento(${decayK()})`);
+    if (mods.handicap !== 'alt') p.push(`Handicap ${mods.handicap === 'A2' ? 'A em 2º' : 'B em 2º'}`);
+    return p.length ? ' + ' + p.join(' + ') : '';
+  }
+
+  function snapSide(s) {
+    return { pop: s.pop.map(i => ({ id: i.id, sigma: i.sigma, w: Float32Array.from(i.w) })), ci: s.pop.indexOf(s.champ) };
+  }
+  function openSeg(why) {
+    seg = { label: cfg.label + modText(), startGen: gen, gens: 0, adaptA: null, adaptB: null, done: false,
+            wa: [], wb: [], tA: 0, tD: 0, tB: 0, snap: { A: snapSide(A), B: snapSide(B) } };
+    segs.push(seg);
+    marks.push({ g: gen });
+    log(`▶ ${why}: ${seg.label} — ${cfg.N}x${cfg.N}, vence com ${cfg.win} em linha.`, 'phase', 'log-phase');
+  }
+  function restoreSide(side, sn) {
+    side.pop = sn.pop.map(o => mkInd(o.id, Float32Array.from(o.w), o.sigma, null));
+    side.champ = side.pop[Math.max(0, sn.ci)];
+    side.reign = null; side.stagn = 0; side.mm = 1; side.bench = null; side.sorted = [];
+  }
+
+  /* =====================================================================
+   *  8. DEMONSTRAÇÃO (duelo visível das campeãs)
+   * ===================================================================== */
+  let demo = null, demoN = 0;
+
+  function startDemo() {
+    const first = starterFor(demoN++);
+    demo = { g: newGame(), turn: first, over: false, last: -1, line: null, winner: null, conf: null, confP: first,
+             pend: -1, wait: 0, px: A.champ, po: B.champ, ev: '', fresh: true };
+  }
+  function demoMove(twoPhase) {
+    const ind = demo.turn === 1 ? demo.px : demo.po;
+    demo.fresh = false;
+    if (twoPhase && demo.pend < 0) {
+      const pol = policy(ind, demo.g, demo.turn);
+      demo.conf = pol.conf; demo.confP = demo.turn; demo.pend = pol.best;
+      return;
+    }
+    let m = demo.pend;
+    if (m < 0) { const pol = policy(ind, demo.g, demo.turn); demo.conf = pol.conf; demo.confP = demo.turn; m = pol.best; }
+    demo.pend = -1;
+    const r = applyMove(demo.g, demo.turn, m);
+    demo.last = m; demo.ev = r.ev || '';
+    if (twoPhase) demo.conf = null;
+    if (r.done) { demo.over = true; demo.winner = r.winner; demo.line = r.line; } else demo.turn = 3 - demo.turn;
+  }
+  function instantDemo() { startDemo(); while (!demo.over) demoMove(false); }
+
+  /* =====================================================================
+   *  9. REGISTRO
+   * ===================================================================== */
+  let logs = [];
+  function log(text, type = 'gen', cls = '') {
+    logs.push({ text, type, cls });
+    if (logs.length > 1500) logs.shift();
+  }
+
+  /* =====================================================================
+   * 10. RENDERIZAÇÃO
+   * ===================================================================== */
+  function drawBoard(el, b, o) {
+    const N = cfg.N;
+    el.className = 'board n' + N + (el.id === 'arenaBoard' ? ' arena' : '');
+    el.style.gridTemplateColumns = `repeat(${N}, 1fr)`;
+    el.style.gridTemplateRows = `repeat(${N}, 1fr)`;
+    const winSet = new Set(o.line || []);
+    const col = o.confP === 2 ? '248,113,113' : '56,189,248';
+    const showConf = $('chkConf').checked && o.conf;
+    el.innerHTML = b.map((v, c) => {
+      let cls = 'cell', t = '', st = '';
+      if (v === 1) { cls += ' X'; t = 'X'; } else if (v === 2) { cls += ' O'; t = 'O'; } else if (v === 3) { cls += ' BLOCK'; t = '■'; }
+      else {
+        if (o.click) cls += ' click';
+        if (showConf) {
+          const p = o.conf[c];
+          t = `<span class="cf">${(p * 100).toFixed(p >= 0.995 ? 0 : 1)}%</span>`;
+          st = ` style="background:rgba(${col},${(0.08 + 0.75 * p).toFixed(2)})"`;
+          if (c === o.pend) cls += ' pick';
+        }
+      }
+      if (c === o.last) cls += ' last';
+      if (winSet.has(c)) cls += ' win';
+      return `<div class="${cls}" data-c="${c}"${st}>${t}</div>`;
+    }).join('');
+  }
+
+  function renderBoard() { drawBoard($('board'), demo.g.b, { last: demo.last, line: demo.line, conf: demo.conf, confP: demo.confP, pend: demo.pend }); }
+
+  function renderStatus() {
+    let t;
+    if (state === 'idle' && demo.fresh) t = 'Aguardando início — clique em “Iniciar” (ou use os botões de avanço passo a passo).';
+    else if (demo.over) {
+      t = demo.winner === 1 ? `Fim: Rede A (X) venceu em ${demo.g.ply} jogadas.` : demo.winner === 2 ? `Fim: Rede B (O) venceu em ${demo.g.ply} jogadas.` : `Fim: deu velha em ${demo.g.ply} jogadas.`;
+      if (state !== 'running') t += ' A geração é concluída no próximo avanço.';
+    } else t = `Vez de ${demo.turn === 1 ? 'X (Rede A ' + demo.px.id + ')' : 'O (Rede B ' + demo.po.id + ')'}${demo.pend >= 0 ? ' — escolhendo a casa ' + (demo.pend + 1) : ''}.`;
+    if (demo.ev) t += ' · ' + demo.ev;
+    $('status').textContent = t;
+  }
+
+  function renderLeft() {
+    $('phaseLabel').textContent = seg.label;
+    $('genPhase').textContent = seg.gens;
+    $('genTotal').textContent = gensTotal;
+    $('lastTally').textContent = lastTally ? `Última geração (população A × população B): A vence ${(lastTally.a * 100).toFixed(0)}% · velha ${(lastTally.d * 100).toFixed(0)}% · B vence ${(lastTally.b * 100).toFixed(0)}%` : 'Nenhuma geração concluída ainda.';
+    for (const [s, w, bar, txt, note, adapt] of [[A, seg.wa, 'barA', 'adA', 'noteA', seg.adaptA], [B, seg.wb, 'barB', 'adB', 'noteB', seg.adaptB]]) {
+      const m = winMean(w);
+      $(bar).style.width = m === null ? '0%' : Math.round(m * 100) + '%';
+      $(txt).textContent = m === null ? '—' : Math.round(m * 100) + '%';
+      $(note).innerHTML = (adapt !== null
+        ? `<span class="hl">Adaptação total alcançada em ${adapt} gerações nesta fase</span>`
+        : `Ainda adaptando (${Math.min(w.length, WINDOW)}/${WINDOW} gerações na janela; meta ${Math.round(thr() * 100)}%)`) +
+        ` · campeã ${s.champ.id}`;
+    }
+    const bn = $('banner');
+    if (seg.done) { bn.style.display = 'block'; bn.textContent = 'Adaptação Total Concluída — Aguardando próximo desafio manual'; }
+    else bn.style.display = 'none';
+  }
+
+  function renderInfo() {
+    const sig = s => (s.pop.reduce((a, i) => a + i.sigma, 0) / s.pop.length).toFixed(3);
+    $('archInfo').innerHTML =
+      `Arquitetura: <code>${SIZES.join(' → ')}</code> · LeakyReLU(${LEAK}) · He/Xavier · ${GENOME.toLocaleString('pt-BR')} pesos por rede.<br>` +
+      `Entrada: ${NCH} canais × ${cfg.n2} casas (minhas · oponente · livres · bloqueios · peça que some) + ${NCTX} escalares de contexto. Saída: 1 valor por casa.<br>` +
+      `População ${POP} por lado · elite ${ELITE} · torneio ${TOUR} · crossover por neurônio (${Math.round(P_CROSS * 100)}%) · σ auto-adaptativo · partidas espelhadas.<br>` +
+      `A: σ médio ${sig(A)}, mutação adaptativa ×${A.mm.toFixed(2)} · B: σ médio ${sig(B)}, ×${B.mm.toFixed(2)} · pulso restante: ${pulseLeft} ger.<br>` +
+      `<span class="muted">O código das redes não tem regra de “ganhar” ou “bloquear”. O ambiente só informa as casas livres e o resultado da partida alimenta o fitness.</span>`;
+  }
+
+  function descHtml(side, cls) {
+    const done = side.recs.filter(r => r.done), pending = side.recs.length - done.length;
+    const head = `<li class="muted">${pending} filho(s) aguardando avaliação na próxima geração.</li>`;
+    if (!done.length) return head;
+    return head + done.slice(-14).reverse().map(r => {
+      const sc = r.status === 'ASSUMIU CAMPEÃ' ? 'ok' : r.status === 'ELITE' ? 'elite' : r.status === 'SELECIONADO' ? 'test' : 'bad';
+      const pais = r.kind === 'cross' ? `Cruzamento ${r.parents[0]} × ${r.parents[1]}` : r.kind === 'clone' ? `Filho de ${r.parents[0]}` : `Novo indivíduo (${r.parents[0]})`;
+      return `<li class="desc-item ${cls}"><b>${r.id}</b> · ${pais}<br>` +
+        `<span class="muted">geração ${r.gen} · ${r.phase}</span><br>` +
+        `<span class="muted">${r.mut} sinapses alteradas (${(100 * r.mut / GENOME).toFixed(1)}%)${r.kind === 'cross' ? ', ' + r.x2 + ' herdadas do 2º pai' : ''}${r.kind !== 'imm' ? ' · intensidade σ=' + r.sg.toFixed(3) : ''}</span><br>` +
+        `fitness <b>${r.fit.toFixed(2)}</b> · <span class="${sc}">[${r.status}]</span></li>`;
+    }).join('');
+  }
+
+  function hallEntries() {
+    const out = [];
+    for (const s of [A, B]) {
+      s.hall.forEach(h => out.push(h));
+      if (s.reign) out.push({ id: s.reign.ind.id, ind: s.reign.ind, side: s.tag, from: s.reign.from, to: null, phase: s.reign.phaseStart,
+                              phaseEnd: s.reign.phaseEnd, fit: s.reign.bestFit, W: s.reign.W, D: s.reign.D, L: s.reign.L, gens: s.reign.gens, current: true });
+    }
+    return out.sort((a, b) => b.from - a.from || (a.side < b.side ? -1 : 1));
+  }
+
+  function renderHall() {
+    const es = hallEntries();
+    const pct = (x, h) => { const t = h.W + h.D + h.L || 1; return Math.round(100 * x / t) + '%'; };
+    $('hallTable').innerHTML = '<tr><th>IA</th><th>Assumiu (ger)</th><th>Superada (ger)</th><th>Fase</th><th>Fitness</th><th>Vit.</th><th>Velha</th><th>Derr.</th></tr>' +
+      (es.length ? es.slice(0, 80).map(h => `<tr><td style="color:${h.side === 'A' ? '#38bdf8' : '#f87171'}"><b>${h.id}</b></td><td>${h.from}</td><td>${h.current ? '<span class="ok">atual</span>' : h.to}</td>` +
+        `<td>${h.phase}${h.phaseEnd !== h.phase ? ' → ' + h.phaseEnd : ''}</td><td>${h.fit.toFixed(2)}</td><td>${pct(h.W, h)}</td><td>${pct(h.D, h)}</td><td>${pct(h.L, h)}</td></tr>`).join('')
+        : '<tr><td colspan="8" class="muted">Nenhuma campeã ainda. Rode ao menos uma geração.</td></tr>');
+    const sel = $('hallSel'), cur = sel.value;
+    sel.innerHTML = es.map(h => `<option value="${h.id}">${h.side} · ${h.id} (ger ${h.from}–${h.current ? 'atual' : h.to}, fit ${h.fit.toFixed(2)})</option>`).join('');
+    if (es.some(h => h.id === cur)) sel.value = cur;
+  }
+
+  function renderLineage() { $('listA').innerHTML = descHtml(A, 'x'); $('listB').innerHTML = descHtml(B, 'o'); }
+
+  function drawChart() {
+    const cv = $('chart'), ctx = cv.getContext('2d');
+    const W = cv.width, H = cv.height, pL = 36, pR = 8, pT = 8, pB = 20;
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = '11px sans-serif'; ctx.lineWidth = 1; ctx.strokeStyle = '#334155'; ctx.fillStyle = '#94a3b8';
+    for (const v of [0, 0.25, 0.5, 0.75, 1]) {
+      const y = pT + (1 - v) * (H - pT - pB);
+      ctx.beginPath(); ctx.moveTo(pL, y); ctx.lineTo(W - pR, y); ctx.stroke();
+      ctx.fillText(Math.round(v * 100) + '%', 2, y + 4);
+    }
+    if (hist.length < 2) { ctx.fillText('Sem dados ainda — rode algumas gerações.', pL + 10, H / 2); return; }
+    const g0 = hist[0].g, g1 = hist[hist.length - 1].g;
+    const X = g => pL + (g - g0) / Math.max(1, g1 - g0) * (W - pL - pR), Y = v => pT + (1 - v) * (H - pT - pB);
+    ctx.setLineDash([4, 4]); ctx.strokeStyle = '#fde047';
+    for (const m of marks) if (m.g > g0 && m.g <= g1) { ctx.beginPath(); ctx.moveTo(X(m.g), pT); ctx.lineTo(X(m.g), H - pB); ctx.stroke(); }
+    ctx.setLineDash([]);
+    for (const [k, color] of [['a', '#38bdf8'], ['d', '#cbd5e1'], ['b', '#f87171']]) {
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+      hist.forEach((h, i) => {
+        let s = 0, n = 0;
+        for (let j = Math.max(0, i - 4); j <= i; j++) { s += hist[j][k]; n++; }
+        const x = X(h.g), y = Y(s / n);
+        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      });
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#94a3b8'; ctx.fillText('ger ' + g0, pL, H - 5); ctx.fillText('ger ' + g1, W - pR - 48, H - 5);
+  }
+
+  function dominance(s) {
+    const t = s.tA + s.tD + s.tB;
+    if (!t) return '—';
+    if (s.tA > s.tB * 1.2 && s.tA / t > 0.15) return `IA A (${Math.round(100 * s.tA / t)}% vitórias)`;
+    if (s.tB > s.tA * 1.2 && s.tB / t > 0.15) return `IA B (${Math.round(100 * s.tB / t)}% vitórias)`;
+    return `Equilíbrio (velha ${Math.round(100 * s.tD / t)}%)`;
+  }
+  function renderPhaseTable() {
+    $('phaseTable').innerHTML = '<tr><th>#</th><th>Fase / desafio</th><th>Ger. na fase</th><th>Adaptação A</th><th>Adaptação B</th><th>Domínio</th></tr>' +
+      segs.map((s, i) => `<tr><td>${i + 1}${s === seg ? '▸' : ''}</td><td>${s.label}</td><td>${s.gens}</td>` +
+        `<td>${s.adaptA !== null ? '<b class="ok">' + s.adaptA + ' ger</b>' : '<span class="muted">—</span>'}</td>` +
+        `<td>${s.adaptB !== null ? '<b class="ok">' + s.adaptB + ' ger</b>' : '<span class="muted">—</span>'}</td><td>${dominance(s)}</td></tr>`).join('');
+  }
+  function renderEvo() { drawChart(); renderPhaseTable(); }
+
+  function renderLog() {
+    const f = $('logFilter').value, el = $('log');
+    el.innerHTML = logs.filter(l => f === 'all' || l.type === f).slice(-250).map(l => `<div${l.cls ? ` class="${l.cls}"` : ''}>${l.text}</div>`).join('');
+    el.scrollTop = el.scrollHeight;
+  }
+
+  let tab = 'lab';
+  function renderTab() {
+    if (tab === 'lab') renderInfo();
+    else if (tab === 'lin') renderLineage();
+    else if (tab === 'hall') renderHall();
+    else if (tab === 'evo') renderEvo();
+    else if (tab === 'log') renderLog();
+  }
+  function renderAll() { renderBoard(); renderStatus(); renderLeft(); renderTab(); updateButtons(); }
+
+  /* =====================================================================
+   * 11. EXECUÇÃO (Aguardando / Rodando / Pausado)
+   * ===================================================================== */
+  let state = 'idle', runTimer = null;
+
+  function updateButtons() {
+    const b = $('stateBadge');
+    b.className = 'badge ' + state;
+    b.textContent = state === 'idle' ? 'Aguardando início' : state === 'running' ? 'Rodando' : 'Pausado';
+    const r = $('btnRun');
+    r.textContent = state === 'running' ? '⏸ Pausar' : state === 'paused' ? '▶ Continuar' : '▶ Iniciar';
+    r.className = state === 'running' ? 'warn' : 'go';
+    $('btnStepMove').disabled = $('btnStepGen').disabled = state === 'running';
+  }
+  function setState(s) { state = s; updateButtons(); }
+
+  function doGeneration() { generation(); }
+
+  function tick() {
+    runTimer = null;
+    if (state !== 'running') return;
+    const sp = $('speed').value;
+    if (sp === 'turbo') {
+      const t0 = performance.now();
+      do { doGeneration(); } while (performance.now() - t0 < 45);
+      instantDemo(); renderAll();
+      runTimer = setTimeout(tick, 0);
+      return;
+    }
+    const mult = +sp, slow = mult === 1;
+    if (demo.over) {
+      if (++demo.wait >= (slow ? 3 : 1)) { doGeneration(); startDemo(); renderAll(); }
+      else { renderBoard(); renderStatus(); }
+    } else { demoMove(slow); renderBoard(); renderStatus(); }
+    runTimer = setTimeout(tick, slow ? 380 : Math.max(4, 560 / mult));
+  }
+
+  function runToggle() {
+    if (state === 'running') { clearTimeout(runTimer); runTimer = null; setState('paused'); renderAll(); return; }
+    if (arena) arena.cancel = true;
+    setState('running');
+    runTimer = setTimeout(tick, 0);
+  }
+  function stopTimers() { clearTimeout(runTimer); runTimer = null; }
+
+  function stepMove() {
+    if (state === 'running') return;
+    if (demo.over) { doGeneration(); startDemo(); } else demoMove(false);
+    if (state === 'idle') setState('paused');
+    renderAll();
+  }
+  function stepGen() {
+    if (state === 'running') return;
+    doGeneration(); startDemo();
+    if (state === 'idle') setState('paused');
+    renderAll();
+  }
+
+  /* =====================================================================
+   * 12. FASES, MODIFICADORES E REINÍCIOS
+   * ===================================================================== */
+  function allInds() {
+    const set = new Set();
+    for (const s of [A, B]) {
+      s.pop.forEach(i => set.add(i)); if (s.champ) set.add(s.champ);
+      s.hall.forEach(h => set.add(h.ind)); if (s.reign) set.add(s.reign.ind);
+    }
+    return set;
+  }
+
+  function applyPhase(key) {
+    const p = PHASES[key], old = archFor(cfg.N);
+    const inds = allInds();
+    cfg = buildCfg(key, p.blocks);
+    if (p.N !== old.N) {
+      setArch(p.N);
+      for (const ind of inds) { ind.w = remapGenome(ind.w, old, p.N); ind.fit = 0; }
+      log(`Rede adaptada: entrada ${old.sizes[0]}→${SIZES[0]}, saída ${old.sizes[old.sizes.length - 1]}→${SIZES[SIZES.length - 1]}; camadas ocultas ${HID.join('→')} preservadas.`, 'phase', 'log-phase');
+    }
+    arena = null; $('arenaMsg').textContent = 'Clique em “Nova partida”.';
+    openSeg('FASE');
+    startDemo(); renderAll();
+  }
+
+  function addBlock() {
+    const max = Math.floor(cfg.n2 / 3);
+    if (cfg.nBlocks >= max) { log('Limite de bloqueios atingido para este tabuleiro.', 'phase'); renderAll(); return; }
+    cfg.nBlocks++;
+    openSeg('BLOQUEIO EXTRA');
+    startDemo(); renderAll();
+  }
+
+  function applyMods() {
+    mods.sab.on = $('chkSab').checked; mods.sab.n = +$('selSabN').value; mods.sab.type = $('selSabType').value;
+    mods.dyn.on = $('chkDyn').checked; mods.dyn.x = +$('selDynX').value;
+    mods.decay.on = $('chkDecay').checked; mods.decay.k = +$('selDecayK').value;
+    mods.handicap = $('selHandicap').value;
+    arena = null;
+    openSeg('REGRAS');
+    demoN = 0; startDemo(); renderAll();
+  }
+
+  function resetPhase() {
+    stopTimers(); if (state === 'running') state = 'paused';
+    restoreSide(A, seg.snap.A); restoreSide(B, seg.snap.B);
+    Object.assign(seg, { gens: 0, adaptA: null, adaptB: null, done: false, wa: [], wb: [], tA: 0, tD: 0, tB: 0 });
+    pulseLeft = 0; lastTally = null; marks.push({ g: gen });
+    log(`↺ Fase reiniciada: cérebros restaurados ao início de “${seg.label}”.`, 'phase', 'log-phase');
+    demoN = 0; startDemo(); renderAll();
+  }
+
+  function resetAll() {
+    stopTimers(); state = 'idle';
+    gen = 0; gensTotal = 0; pulseLeft = 0; lastTally = null; demoN = 0; arena = null;
+    logs = []; hist.length = 0; marks.length = 0; segs.length = 0;
+    cfg = buildCfg($('phaseSel').value, PHASES[$('phaseSel').value].blocks);
+    setArch(cfg.N);
+    initSide(A); initSide(B);
+    openSeg('FASE');
+    log('Cérebros criados com pesos aleatórios (He/Xavier). Aguardando você clicar em “Iniciar”.', 'gen');
+    startDemo();
+    $('arenaMsg').textContent = 'Clique em “Nova partida”. Iniciar a arena pausa a simulação.';
+    renderAll();
+  }
+
+  /* =====================================================================
+   * 13. HALL DA FAMA: DUELO DE ÉPOCAS E RESTAURAÇÃO
+   * ===================================================================== */
+  function selectedHall() { const id = $('hallSel').value; return hallEntries().find(h => h.id === id); }
+
+  function epochDuel() {
+    const h = selectedHall();
+    if (!h) return;
+    const n = +$('hallN').value, EP = 0.03;
+    const old = h.ind, cur = h.side === 'A' ? B.champ : A.champ;
+    let w = 0, d = 0, l = 0;
+    for (let i = 0; i < n; i++) {
+      const st = starterFor(i);
+      const mvOld = (g, p) => pickMove(old, g, p, EP), mvCur = (g, p) => pickMove(cur, g, p, EP);
+      const r = h.side === 'A' ? playGame(mvOld, mvCur, st) : playGame(mvCur, mvOld, st);
+      const mine = h.side === 'A' ? 1 : 2;
+      if (r.winner === mine) w++; else if (r.winner === 0) d++; else l++;
+    }
+    const msg = `<b>${h.id}</b> (época ger ${h.from}–${h.current ? 'atual' : h.to}) contra a campeã atual <b>${cur.id}</b>: ` +
+      `<span class="ok">${w} vitórias</span> · ${d} velhas · <span class="bad">${l} derrotas</span> em ${n} partidas espelhadas (3% de exploração, regras da fase atual).`;
+    $('hallOut').innerHTML = msg;
+    log(`Duelo de Épocas: ${h.id} × ${cur.id} → ${w}V/${d}E/${l}D em ${n} partidas.`, 'champ', 'log-champ');
+  }
+
+  function restoreFromHall() {
+    const h = selectedHall();
+    if (!h) return;
+    const side = h.side === 'A' ? A : B;
+    const rec = { id: '', parents: [h.id], kind: 'clone', gen, phase: seg.label, mut: 0, x2: 0, sg: 0, fit: null, status: 'EM AVALIAÇÃO', done: false };
+    const ind = newInd(side, Float32Array.from(h.ind.w), h.ind.sigma, rec);
+    rec.id = ind.id; side.recs.push(rec);
+    let wi = 0;
+    side.pop.forEach((x, i) => { if (x !== side.champ && x.fit < side.pop[wi].fit) wi = i; });
+    if (side.pop[wi] === side.champ) wi = (wi + 1) % side.pop.length;
+    side.pop[wi] = ind;
+    $('hallOut').innerHTML = `<b>${h.id}</b> restaurada como <b>${ind.id}</b> na população ${side.tag}; ela volta a competir na próxima geração.`;
+    log(`Restauração: ${h.id} reentrou na população ${side.tag} como ${ind.id}.`, 'champ', 'log-champ');
+  }
+
+  /* =====================================================================
+   * 14. EXPORTAR / IMPORTAR CÉREBROS
+   * ===================================================================== */
+  function f32ToB64(f) {
+    const u = new Uint8Array(f.buffer, f.byteOffset, f.byteLength);
+    let s = '';
+    for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function b64ToF32(str) {
+    const bin = atob(str), u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return new Float32Array(u.buffer);
+  }
+  function brainsJSON() {
+    return JSON.stringify({
+      format: 'velha-evolutiva', version: 3, N: cfg.N, phase: cfg.key, gen, gensTotal, hidden: HID,
+      champions: { A: { id: A.champ.id, sigma: A.champ.sigma, w: f32ToB64(A.champ.w) }, B: { id: B.champ.id, sigma: B.champ.sigma, w: f32ToB64(B.champ.w) } }
+    });
+  }
+  function seedSide(side, w, sigma, label) {
+    const champ = newInd(side, Float32Array.from(w), sigma, null);
+    const pop = [champ];
+    while (pop.length < POP) {
+      const c = Float32Array.from(w);
+      for (let i = 0; i < GENOME; i++) if (Math.random() < BASE_PM) c[i] += gauss() * sigma;
+      const rec = { id: '', parents: [label], kind: 'clone', gen, phase: seg.label, mut: 0, x2: 0, sg: sigma, fit: null, status: 'EM AVALIAÇÃO', done: false };
+      const ind = newInd(side, c, sigma, rec); rec.id = ind.id; pop.push(ind);
+    }
+    side.pop = pop; side.champ = champ; side.reign = null; side.sorted = []; side.stagn = 0; side.mm = 1;
+  }
+  function importBrains(text) {
+    try {
+      const d = JSON.parse(text);
+      if (d.format !== 'velha-evolutiva' || !d.champions) throw new Error('arquivo não reconhecido');
+      const oa = archFor(d.N);
+      const load = c => {
+        let w = b64ToF32(c.w);
+        if (w.length !== oa.genome) throw new Error('tamanho dos pesos não confere com a arquitetura');
+        if (d.N !== cfg.N) w = remapGenome(w, oa, cfg.N);
+        return w;
+      };
+      const wa = load(d.champions.A), wb = load(d.champions.B);
+      for (const ind of allInds()) void ind;
+      seedSide(A, wa, clamp(d.champions.A.sigma, SIG_MIN, SIG_MAX), 'importada ' + d.champions.A.id);
+      seedSide(B, wb, clamp(d.champions.B.sigma, SIG_MIN, SIG_MAX), 'importada ' + d.champions.B.id);
+      openSeg('CÉREBROS IMPORTADOS');
+      log(`Cérebros importados (originais ${d.N}x${d.N}${d.N !== cfg.N ? ', adaptados para ' + cfg.N + 'x' + cfg.N : ''}). Populações recriadas a partir das campeãs.`, 'phase', 'log-phase');
+      startDemo(); renderAll();
+      return true;
+    } catch (e) {
+      log('Falha ao importar: ' + e.message, 'phase', 'log-phase'); renderAll();
+      return false;
+    }
+  }
+  function download(name, text) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  const LS_KEY = 'velha-evolutiva-v3';
+
+  /* =====================================================================
+   * 15. ARENA (humano × campeã, sem afetar as gerações)
+   * ===================================================================== */
+  let arena = null;
+
+  function arenaStart() {
+    if (state === 'running') runToggle();
+    const opp = $('selArenaOpp').value;
+    const aiPiece = opp === 'A' ? 1 : 2, human = 3 - aiPiece;
+    const first = $('selArenaStart').value === 'human' ? human : aiPiece;
+    arena = { g: newGame(), human, aiPiece, ai: opp === 'A' ? A.champ : B.champ, turn: first, over: false, last: -1, line: null, conf: null, confP: aiPiece, cancel: false, msg: '' };
+    arenaRender();
+    if (arena.turn === aiPiece) arenaAI();
+  }
+  function arenaRender() {
+    if (!arena) return;
+    drawBoard($('arenaBoard'), arena.g.b, { last: arena.last, line: arena.line, conf: arena.conf, confP: arena.confP, click: !arena.over && arena.turn === arena.human });
+    let t = arena.over ? arena.msg : arena.turn === arena.human ? `Sua vez — você joga de ${arena.human === 1 ? 'X' : 'O'}.` : 'A IA está pensando…';
+    if (arena.ev) t += ' · ' + arena.ev;
+    $('arenaMsg').textContent = t;
+  }
+  function arenaApply(m, piece) {
+    const r = applyMove(arena.g, piece, m);
+    arena.last = m; arena.ev = r.ev || '';
+    if (r.done) {
+      arena.over = true; arena.line = r.line;
+      arena.msg = r.winner === 0 ? 'Deu velha.' : r.winner === arena.human ? 'Você venceu a campeã!' : `A campeã ${arena.ai.id} venceu.`;
+    } else arena.turn = 3 - piece;
+  }
+  function arenaAI() {
+    const a = arena;
+    setTimeout(() => {
+      if (arena !== a || a.over || a.turn !== a.aiPiece) return;
+      const pol = policy(a.ai, a.g, a.aiPiece);
+      a.conf = pol.conf; a.confP = a.aiPiece;
+      arenaApply(pol.best, a.aiPiece);
+      if (!a.over) a.conf = a.conf;   // mantém o mapa de calor da última decisão da IA
+      arenaRender();
+      if (!a.over && a.turn === a.aiPiece) arenaAI();
+    }, 400);
+  }
+  function arenaClick(c) {
+    if (!arena || arena.over || arena.turn !== arena.human || arena.g.b[c] !== 0) return;
+    arena.conf = null;
+    arenaApply(c, arena.human);
+    arenaRender();
+    if (!arena.over) arenaAI();
+  }
+
+  /* =====================================================================
+   * 16. EVENTOS
+   * ===================================================================== */
+  $('btnRun').addEventListener('click', runToggle);
+  $('btnStepMove').addEventListener('click', stepMove);
+  $('btnStepGen').addEventListener('click', stepGen);
+  $('chkConf').addEventListener('change', () => { renderBoard(); arenaRender(); });
+  $('btnPhase').addEventListener('click', () => applyPhase($('phaseSel').value));
+  $('btnBlock').addEventListener('click', addBlock);
+  $('btnMods').addEventListener('click', applyMods);
+  $('btnPulse').addEventListener('click', () => { pulseLeft = 3; log('⚡ Pulso de mutação armado: as próximas 3 gerações terão mutação forte e 12% de imigrantes.', 'phase', 'log-phase'); renderAll(); });
+  $('btnCata').addEventListener('click', catastrophe);
+  $('btnResetPhase').addEventListener('click', resetPhase);
+  $('btnResetAll').addEventListener('click', resetAll);
+  $('btnExport').addEventListener('click', () => download(`cerebros-velha-g${gen}.json`, brainsJSON()));
+  $('btnImport').addEventListener('click', () => $('fileImport').click());
+  $('fileImport').addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => importBrains(String(rd.result));
+    rd.readAsText(f);
+    e.target.value = '';
+  });
+  $('btnSaveLS').addEventListener('click', () => {
+    try { localStorage.setItem(LS_KEY, brainsJSON()); log('Campeãs salvas no navegador.', 'phase', 'log-phase'); }
+    catch (e) { log('Não foi possível salvar no navegador: ' + e.message, 'phase', 'log-phase'); }
+    renderAll();
+  });
+  $('btnLoadLS').addEventListener('click', () => {
+    let t = null;
+    try { t = localStorage.getItem(LS_KEY); } catch (e) { /* bloqueado */ }
+    if (!t) { log('Nada salvo no navegador (ou o acesso está bloqueado).', 'phase', 'log-phase'); renderAll(); return; }
+    importBrains(t);
+  });
+  $('btnEpoch').addEventListener('click', epochDuel);
+  $('btnRestore').addEventListener('click', restoreFromHall);
+  $('btnArena').addEventListener('click', arenaStart);
+  $('arenaBoard').addEventListener('click', e => {
+    const el = e.target.closest ? e.target.closest('.cell') : null;
+    if (el && el.dataset.c !== undefined) arenaClick(+el.dataset.c);
+  });
+  $('logFilter').addEventListener('change', renderLog);
+  $('tabs').addEventListener('click', e => {
+    const t = e.target.dataset && e.target.dataset.tab;
+    if (!t) return;
+    tab = t;
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+    document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'pane-' + t));
+    renderTab();
+  });
+
+  /* =====================================================================
+   * 17. INÍCIO — monta o tabuleiro e PARA. Nada roda até clicar em "Iniciar".
+   * ===================================================================== */
+  resetAll();
+  /*__AFTER_BOOT__*/
+})();
+</script>
+</body>
+</html>
