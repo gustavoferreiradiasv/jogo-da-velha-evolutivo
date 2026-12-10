@@ -19,11 +19,3 @@ Simulador interativo em HTML/CSS/JavaScript puro (`index.html`) onde duas popula
 
 1. Abra o arquivo `index.html` diretamente em qualquer navegador moderno (Chrome, Edge, Firefox etc.).
 2. A simulação inicia em **Aguardando início**; clique em **▶ Iniciar**, **Avançar 1 jogada** ou **Avançar 1 geração**, e ajuste a velocidade (incluindo **Modo Treino Turbo**).
-
-## Subir no GitHub
-
-```powershell
-cd D:\velha-evolutiva
-git add index.html README.md
-git commit -m "Adiciona README do Jogo da Velha Evolutivo"
-git push
