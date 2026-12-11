@@ -313,11 +313,13 @@
    * ===================================================================== */
   const HID = [64, 48, 32];     // camadas ocultas (preservadas ao trocar o tamanho do tabuleiro)
   const LEAK = 0.05;            // inclinação do LeakyReLU
-  const NCH = 5;                // canais espaciais: minhas | oponente | livres | bloqueios | "some no próximo lance"
-  const NCTX = 3;               // escalares de contexto: relógio do sabotador | relógio dos blocos | uso do decaimento
+  const NCH = 10;               // canais: minhas | oponente | livres | bloqueios | "some no próximo lance" | ameaça do oponente | minha ameaça
+                                //         | potencial de linha minha | casa de ameaça dupla minha | casa de ameaça dupla do oponente
+  const NCTX = 7;               // escalares: relógios (sabotador, blocos) | decaimento | linhas críticas (oponente, minhas) | linhas abertas (minhas, oponente)
   const POP = 32, ELITE = 3, TOUR = 3;
   const OPP_GAMES = 16, RAND_GAMES = 6;   // partidas por indivíduo/geração (6 contra um parceiro aleatório)
-  const EPS_TRAIN = 0.05;       // exploração durante o treino
+  const EPS_TRAIN = 0.10;       // exploração guiada (sorteio pelo softmax da própria rede, não jogada uniforme)
+  const DRILL_W = 1.0;          // peso do desempenho em posições de ameaça no fitness
   const P_CROSS = 0.75, BASE_PM = 0.03, SIG_MIN = 0.004, SIG_MAX = 0.35;
   const BENCH = 60;             // partidas do teste de adaptação por geração
   const WINDOW = 10;            // janela móvel de adaptação
@@ -431,7 +433,7 @@
   // Única porta de entrada para qualquer jogada (treino, demonstração e arena)
   function applyMove(g, piece, m) {
     const b = g.b;
-    b[m] = piece; g.q[piece].push(m);
+    b[m] = piece; g.q[piece].push(m); g.tc = null;
     if (mods.decay.on && g.q[piece].length > decayK()) b[g.q[piece].shift()] = 0;   // peça mais antiga some
     g.ply++;
     const L = wonAt(b, m, piece);
@@ -464,24 +466,66 @@
     return false;
   }
 
+  // Mapa de ameaças do estado atual (em cache por jogada): casas que completam uma linha de cada peça.
+  // É usado como SINAL DE ENTRADA da rede e para medir o fitness — nunca para escolher a jogada.
+  function getThreats(g) {
+    if (g.tc) return g.tc;
+    const b = g.b, n2 = cfg.n2, W = cfg.win, W1 = W - 1, W2 = Math.max(1, W - 2);
+    const t = [null, new Uint8Array(n2), new Uint8Array(n2)];     // casa que completa uma linha de p
+    const pot = [null, new Uint8Array(n2), new Uint8Array(n2)];   // linhas limpas com progresso que passam pela casa
+    const fk = [null, new Uint8Array(n2), new Uint8Array(n2)];    // linhas que ganhariam uma ameaça se p jogasse na casa
+    const any = [false, false, false], c = [0, 0, 0], nt = [0, 0, 0], open = [0, 0, 0], maxm = [0, 0, 0];
+    let v1 = -1, v2 = -1;
+    if (mods.decay.on) {                    // peça que sumirá quando o dono jogar não conta como peça segura da linha
+      const K = decayK();
+      if (g.q[1].length >= K) v1 = g.q[1][0];
+      if (g.q[2].length >= K) v2 = g.q[2][0];
+    }
+    const proc = (p, m, L) => {
+      open[p]++;
+      if (m > maxm[p]) maxm[p] = m;
+      if (m === W1) {
+        for (let k = 0; k < L.length; k++) if (b[L[k]] === 0) { if (!t[p][L[k]]) { t[p][L[k]] = 1; nt[p]++; } any[p] = true; c[p]++; break; }
+      } else if (m >= W2 && m >= 1) {
+        for (let k = 0; k < L.length; k++) if (b[L[k]] === 0) { if (pot[p][L[k]] < 255) pot[p][L[k]]++; if (m === W2 && fk[p][L[k]] < 255) fk[p][L[k]]++; }
+      }
+    };
+    for (const L of cfg.lines) {            // uma única passada pelas linhas
+      let m1 = 0, m2 = 0, dead = false, d1 = false, d2 = false;
+      for (let k = 0; k < L.length; k++) {
+        const cell = L[k], v = b[cell];
+        if (v === 1) { m1++; if (cell === v1) d1 = true; }
+        else if (v === 2) { m2++; if (cell === v2) d2 = true; }
+        else if (v !== 0) { dead = true; break; }
+      }
+      if (dead) continue;
+      if (m2 === 0 && !d1) proc(1, m1, L);
+      if (m1 === 0 && !d2) proc(2, m2, L);
+    }
+    return (g.tc = { t, any, c, nt, pot, fk, open, maxm });
+  }
+
   /* =====================================================================
    *  3. REDE NEURAL PROFUNDA (MLP em Float32Array)
    *     entrada: 5 canais × N² + 3 escalares de contexto
    *     camadas: entrada → 64 → 48 → 32 → N²   (LeakyReLU; saída linear)
    * ===================================================================== */
-  let SIZES, OFFS, GENOME, BUFS, XIN;
+  let SIZES, OFFS, GENOME, SKIP, BUFS, XIN, NZ;
 
-  function archFor(N) {
-    const n2 = N * N, sizes = [NCH * n2 + NCTX, ...HID, n2], offs = [];
+  function archFor(N, nch = NCH, nctx = NCTX, hasSkip = true) {
+    const n2 = N * N, sizes = [nch * n2 + nctx, ...HID, n2], offs = [];
     let o = 0;
     for (let l = 0; l < sizes.length - 1; l++) { offs.push(o); o += sizes[l + 1] * sizes[l] + sizes[l + 1]; }
-    return { N, sizes, offs, genome: o };
+    let skip = -1;
+    if (hasSkip) { skip = o; o += nch; }          // pesos compartilhados da conexão direta entrada→saída por casa
+    return { N, nch, nctx, sizes, offs, skip, genome: o };
   }
   function setArch(N) {
     const a = archFor(N);
-    SIZES = a.sizes; OFFS = a.offs; GENOME = a.genome;
+    SIZES = a.sizes; OFFS = a.offs; GENOME = a.genome; SKIP = a.skip;
     BUFS = SIZES.slice(1).map(n => new Float32Array(n));
     XIN = new Float32Array(SIZES[0]);
+    NZ = new Int32Array(SIZES[0]);
   }
 
   // He nas camadas com LeakyReLU, Xavier na saída linear; viés = 0
@@ -492,6 +536,7 @@
       const sd = Math.sqrt((l === L - 1 ? 1 : 2) / nIn) * scale;
       for (let k = 0, e = nIn * nOut; k < e; k++) w[OFFS[l] + k] = gauss() * sd;
     }
+    for (let k = 0; k < NCH; k++) w[SKIP + k] = gauss() * 0.5 * scale;
     return w;
   }
 
@@ -512,12 +557,25 @@
       if (qo.length >= K) X[4 * n2 + qo[0]] = -1;     // peça do oponente que some se ele jogar
       X[base + 2] = qm.length / K;
     }
+    const q = 3 - p, tc = getThreats(g), ot = tc.t[q], mt = tc.t[p], pp = tc.pot[p], fp = tc.fk[p], fq = tc.fk[q];
+    for (let c = 0; c < n2; c++) {
+      if (ot[c]) X[5 * n2 + c] = 1;
+      if (mt[c]) X[6 * n2 + c] = 1;
+      if (pp[c]) X[7 * n2 + c] = Math.min(pp[c], 3) / 3;
+      if (fp[c]) X[8 * n2 + c] = Math.min(fp[c], 3) / 3;
+      if (fq[c]) X[9 * n2 + c] = Math.min(fq[c], 3) / 3;
+    }
+    X[base + 3] = Math.min(tc.c[q], 3) / 3;
+    X[base + 4] = Math.min(tc.c[p], 3) / 3;
+    X[base + 5] = tc.open[p] / cfg.lines.length;
+    X[base + 6] = tc.open[q] / cfg.lines.length;
     if (mods.sab.on) X[base] = (g.ply % mods.sab.n) / mods.sab.n;
     if (mods.dyn.on) X[base + 1] = (g.ply % mods.dyn.x) / mods.dyn.x;
   }
 
   function forward(w) {
-    let inp = XIN;
+    let inp = XIN, nzn = 0;
+    for (let i = 0, n = SIZES[0]; i < n; i++) if (XIN[i] !== 0) NZ[nzn++] = i;   // a entrada é esparsa
     const L = SIZES.length - 1;
     for (let l = 0; l < L; l++) {
       const nIn = SIZES[l], nOut = SIZES[l + 1], off = OFFS[l], bo = off + nOut * nIn;
@@ -525,22 +583,38 @@
       for (let o = 0; o < nOut; o++) {
         let s = w[bo + o];
         const base = off + o * nIn;
-        for (let i = 0; i < nIn; i++) s += w[base + i] * inp[i];
+        if (l === 0) for (let k = 0; k < nzn; k++) { const i = NZ[k]; s += w[base + i] * XIN[i]; }
+        else for (let i = 0; i < nIn; i++) s += w[base + i] * inp[i];
         out[o] = lin ? s : (s > 0 ? s : LEAK * s);
       }
       inp = out;
     }
+    // conexão direta (1x1 compartilhada entre casas): cada canal da própria casa soma na saída da casa
+    const n2 = cfg.n2;
+    for (let k = 0; k < NCH; k++) {
+      const wk = w[SKIP + k];
+      if (wk === 0) continue;
+      const base = k * n2;
+      for (let c = 0; c < n2; c++) inp[c] += wk * XIN[base + c];
+    }
     return inp;
   }
 
-  // O ambiente só informa quais casas estão livres; a escolha é inteiramente da rede.
+  // A decisão é sempre da rede (maior saída entre as casas livres). Na exploração, a casa é sorteada
+  // proporcionalmente ao softmax das saídas da PRÓPRIA rede: varia o jogo sem lances aleatórios absurdos.
   function pickMove(ind, g, p, eps) {
     const b = g.b, n2 = cfg.n2;
-    if (eps > 0 && Math.random() < eps) { const fr = freeCells(b); return fr[rint(fr.length)]; }
+    const explore = eps > 0 && Math.random() < eps;
     encode(g, p);
     const out = forward(ind.w);
     let best = -1, bv = -Infinity;
     for (let c = 0; c < n2; c++) if (b[c] === 0 && out[c] > bv) { bv = out[c]; best = c; }
+    if (!explore) return best;
+    let sum = 0;
+    const wgt = new Float32Array(n2);
+    for (let c = 0; c < n2; c++) if (b[c] === 0) { wgt[c] = Math.exp(out[c] - bv); sum += wgt[c]; }
+    let u = Math.random() * sum;
+    for (let c = 0; c < n2; c++) if (b[c] === 0) { u -= wgt[c]; if (u <= 0) return c; }
     return best;
   }
 
@@ -563,9 +637,9 @@
     const nw = initGenome(0.3);
     const oN = old.N, on2 = oN * oN, nn2 = newN * newN, L = SIZES.length - 1;
     const mapIn = i => {
-      if (i >= NCH * nn2) return NCH * on2 + (i - NCH * nn2);          // escalares de contexto
+      if (i >= NCH * nn2) { const j = i - NCH * nn2; return j < old.nctx ? old.nch * on2 + j : -1; }   // escalares de contexto
       const ch = Math.floor(i / nn2), rem = i % nn2, r = Math.floor(rem / newN), c = rem % newN;
-      return (r >= oN || c >= oN) ? -1 : ch * on2 + r * oN + c;
+      return (ch >= old.nch || r >= oN || c >= oN) ? -1 : ch * on2 + r * oN + c;
     };
     const mapOut = o => { const r = Math.floor(o / newN), c = o % newN; return (r >= oN || c >= oN) ? -1 : r * oN + c; };
     for (let l = 0; l < L; l++) {
@@ -581,6 +655,7 @@
         nw[OFFS[l] + nOutN * nInN + o] = w[old.offs[l] + nOutO * nInO + oo];
       }
     }
+    if (old.skip >= 0) for (let k = 0; k < Math.min(old.nch, NCH); k++) nw[SKIP + k] = w[old.skip + k];
     return nw;
   }
 
@@ -590,32 +665,143 @@
   const RANDOM_PARTNER = { rand: true, mvT: g => { const fr = freeCells(g.b); return fr[rint(fr.length)]; } };
 
   // Peça 1 = Rede A (X), peça 2 = Rede B (O). 'starter' diz quem abre.
+  // Além do resultado, mede a coerência tática e a iniciativa de cada lado (só para o fitness):
+  //   blk = bloqueou ameaça do rival · mb = deixou ameaça do rival aberta · mw = ignorou uma vitória disponível
+  //   maxC = máximo de linhas a 1 peça de vencer · dbl = vezes que criou ameaça dupla (2 casas de vitória distintas)
+  //   adv = melhor progresso de linha limpa (peças / nº para vencer)
   function playGame(mvA, mvB, starter) {
     const g = newGame();
-    let piece = starter, threatA = 0, blocksB = 0, ka = 0, na = 0, kb = 0, nb = 0, fa = -1, fb = -1;
+    let piece = starter, ka = 0, na = 0, kb = 0, nb = 0, fa = -1, fb = -1;
+    const mb = [0, 0, 0], mw = [0, 0, 0], blk = [0, 0, 0], dbl = [0, 0, 0], maxC = [0, 0, 0], adv = [0, 0, 0], prev = [0, 0, 0];
     for (;;) {
+      const tc = getThreats(g), opp = 3 - piece;
+      for (let q = 1; q <= 2; q++) {
+        if (tc.nt[q] >= 2 && prev[q] < 2) dbl[q]++;
+        prev[q] = tc.nt[q];
+        if (tc.c[q] > maxC[q]) maxC[q] = tc.c[q];
+        const a = tc.maxm[q] / cfg.win; if (a > adv[q]) adv[q] = a;
+      }
       const m = piece === 1 ? mvA(g, 1) : mvB(g, 2);
       if (piece === 1) { if (na === 0) fa = m; if (na < 3) { ka = ka * 26 + m + 1; na++; } }
       else { if (nb === 0) fb = m; if (nb < 3) { kb = kb * 26 + m + 1; nb++; } }
-      if (piece === 2 && isThreatCell(g.b, m, 1)) blocksB++;
+      if (tc.t[piece][m]) { /* fechou a própria linha */ }
+      else if (tc.any[piece]) mw[piece]++;
+      else if (tc.any[opp]) { if (tc.t[opp][m]) blk[piece]++; else mb[piece]++; }
       const r = applyMove(g, piece, m);
-      if (piece === 1) { const t = threatCount(g.b, 1); if (t > threatA) threatA = t; }
-      if (r.done) return { winner: r.winner, moves: g.ply, threatA, blocksB, line: r.line, pa: ka, pb: kb, fa, fb };
-      piece = 3 - piece;
+      if (r.done) return { winner: r.winner, moves: g.ply, mb, mw, blk, dbl, maxC, adv, line: r.line, pa: ka, pb: kb, fa, fb };
+      piece = opp;
     }
   }
 
-  // A (ofensiva): vitórias rápidas valem muito, várias linhas de ataque somam, empate vale pouco, derrota pune
+  const tacPenalty = (r, p) => 0.5 * Math.min(r.mb[p], 2) + 0.4 * Math.min(r.mw[p], 2);
+  const bigBoard = () => (cfg.N - 3) / 2;      // 0 no 3x3 · 0,5 no 4x4 · 1 no 5x5
+
+  // Iniciativa: linhas com progresso, ameaças e principalmente ameaça dupla (armadilha). Pesa mais em tabuleiros grandes.
+  const attackBonus = (r, p) =>
+    (0.15 * Math.min(r.maxC[p], 3) + 0.4 * Math.min(r.dbl[p], 2) + 0.4 * r.adv[p]) * (1 + 0.6 * bigBoard());
+
+  // A (ofensiva): vitória vale muito (mais em tabuleiros grandes) e rápida vale mais; velha vale pouco e é "estéril"
+  // se A nem criou ameaças; derrota pune (mais se deixou ameaça aberta); iniciativa soma.
   function scoreA(r) {
-    const atk = 0.12 * Math.min(r.threatA, 3);
-    if (r.winner === 1) return 3 + 0.5 * Math.max(0, 1 - r.moves / cfg.n2) + atk;
-    return (r.winner === 0 ? 0.4 : -1) + atk;
+    let base;
+    if (r.winner === 1) base = 3 + bigBoard() + 0.5 * Math.max(0, 1 - r.moves / cfg.n2);
+    else if (r.winner === 0) base = 0.4 - 0.6 * bigBoard() - (r.maxC[1] === 0 && r.adv[1] < 0.6 ? 0.3 : 0);
+    else base = -1 - (r.mb[1] > 0 ? 0.8 : 0);
+    return base + attackBonus(r, 1) + 0.1 * Math.min(r.blk[1], 2) - tacPenalty(r, 1);
   }
-  // B (defensiva): empate vale muito, neutralizar ameaças soma, vencer (contra-ataque) vale mais, derrota pune
+  // B (defensiva): velha só vale muito quando o rival realmente pressionou (ameaças/ameaça dupla/linha avançada);
+  // empate passivo em tabuleiro grande vale menos. Bloquear ameaça real soma; contra-atacar e vencer valem mais.
   function scoreB(r) {
-    const def = 0.12 * Math.min(r.blocksB, 3);
-    return (r.winner === 2 ? 3.5 : r.winner === 0 ? 2.5 : -1) + def;
+    const pressure = Math.min(1, 0.5 * r.maxC[1] + 0.5 * r.dbl[1] + (r.adv[1] >= 0.5 ? 0.3 : 0));
+    let base;
+    if (r.winner === 2) base = 3.5 + 1.6 * bigBoard();
+    else if (r.winner === 0) base = (2.5 - 0.8 * (cfg.N - 3)) * (0.6 + 0.4 * pressure);
+    else base = -1 - (r.mb[2] > 0 ? 0.8 : 0);
+    return base + 1.2 * attackBonus(r, 2) + 0.2 * Math.min(r.blk[2], 3) - tacPenalty(r, 2);
   }
+
+  /* ---- Posições de pressão tática (treino/validação): a rede joga UMA vez; o resultado só alimenta o fitness ---- */
+  function makeDrill(kind, p) {
+    const q = 3 - p, holder = kind === 'block' ? q : p;
+    for (let a = 0; a < 40; a++) {
+      const g = newGame(), b = g.b, L = cfg.lines[rint(cfg.lines.length)];
+      if (L.some(c => b[c] !== 0)) continue;
+      const gap = L[rint(L.length)];
+      for (const c of L) if (c !== gap) { b[c] = holder; g.q[holder].push(c); }
+      const extra = mods.decay.on ? 0 : rint(3);
+      for (let e = 0; e < extra; e++) for (const col of [p, q]) {
+        const f = [];
+        for (let c = 0; c < cfg.n2; c++) if (b[c] === 0 && c !== gap) f.push(c);
+        if (!f.length) break;
+        const c = f[rint(f.length)];
+        b[c] = col; g.q[col].push(c);
+        if (wonAt(b, c, col)) { b[c] = 0; g.q[col].pop(); }
+      }
+      g.ply = g.q[1].length + g.q[2].length;
+      const tc = getThreats(g);
+      if (!tc.any[holder] || (kind === 'block' && tc.any[p])) continue;
+      if (mods.decay.on && (g.q[1].length >= decayK() || g.q[2].length >= decayK())) continue;
+      return g;
+    }
+    return null;
+  }
+  // Posição de armadilha: existe uma casa que, ao ser jogada, cria DUAS casas de vitória distintas (ameaça dupla).
+  function makeForkDrill(p) {
+    const q = 3 - p;
+    for (let a = 0; a < 60; a++) {
+      const g = newGame(), b = g.b, X = rint(cfg.n2);
+      if (b[X] !== 0 || cfg.byCell[X].length < 2) continue;
+      const i1 = rint(cfg.byCell[X].length); let i2 = rint(cfg.byCell[X].length);
+      if (i1 === i2) continue;
+      const L1 = cfg.lines[cfg.byCell[X][i1]], L2 = cfg.lines[cfg.byCell[X][i2]];
+      if (L1.filter(c => L2.includes(c)).length !== 1) continue;
+      let ok = true;
+      const own = [];
+      for (const L of [L1, L2]) {
+        const others = L.filter(c => c !== X);
+        if (others.some(c => b[c] !== 0)) { ok = false; break; }
+        const gap = others[rint(others.length)];
+        others.forEach(c => { if (c !== gap) own.push(c); });
+      }
+      if (!ok || mods.decay.on && own.length >= decayK()) continue;
+      own.forEach(c => { b[c] = p; g.q[p].push(c); });
+      if (!mods.decay.on) for (let e = rint(3); e > 0; e--) {
+        const f = [];
+        for (let c = 0; c < cfg.n2; c++) if (b[c] === 0 && c !== X && !L1.includes(c) && !L2.includes(c)) f.push(c);
+        if (!f.length) break;
+        const c = f[rint(f.length)]; b[c] = q; g.q[q].push(c);
+        if (wonAt(b, c, q)) { b[c] = 0; g.q[q].pop(); }
+      }
+      g.ply = g.q[1].length + g.q[2].length; g.tc = null;
+      const tc = getThreats(g);
+      if (tc.any[1] || tc.any[2]) continue;
+      b[X] = p; g.tc = null;
+      ok = getThreats(g).nt[p] >= 2;
+      b[X] = 0; g.tc = null;
+      if (ok) return g;
+    }
+    return null;
+  }
+  function makeDrillSet(n) {
+    const out = [], kinds = ['block', 'win', 'fork'];
+    for (let i = 0; i < n; i++) {
+      const kind = kinds[i % 3], p = 1 + rint(2), g = kind === 'fork' ? makeForkDrill(p) : makeDrill(kind, p);
+      if (g) out.push({ g, p, kind });
+    }
+    return out;
+  }
+  function drillPass(w, d) {
+    const m = pickMove({ w }, d.g, d.p, 0);
+    if (d.kind === 'fork') {
+      const b = d.g.b;
+      b[m] = d.p; d.g.tc = null;
+      const ok = getThreats(d.g).nt[d.p] >= 2;
+      b[m] = 0; d.g.tc = null;
+      return ok ? 1 : 0;
+    }
+    return getThreats(d.g).t[d.kind === 'block' ? 3 - d.p : d.p][m] ? 1 : 0;
+  }
+  const drillRate = (w, set) => { let ok = 0; for (const d of set) ok += drillPass(w, d); return set.length ? ok / set.length : 1; };
 
   /* =====================================================================
    *  5. POPULAÇÕES
@@ -628,7 +814,7 @@
   // memória leve de padrões estratégicos (aberturas/rotas) e pressões evolutivas de cada lado
   function resetPatterns(s) {
     s.pat = new Map(); s.patTot = 0; s.pred = 0; s.openCell = -1; s.openShare = 0; s.wearAvg = 0;
-    s.press = 1; s.wearMul = 1; s.champLost = false; s.champLosses = 0; s.bred = null;
+    s.press = 1; s.wearMul = 1; s.champLost = false; s.champLosses = 0; s.bred = null; s.tacB = null; s.tacW = null; s.tacF = null; s.forkRate = 0; s.atkRate = 0;
   }
   let streak = { draw: 0, a: 0, b: 0, key: '' };
   const A = mkSide('A'), B = mkSide('B');
@@ -639,7 +825,7 @@
     return `${side.tag}-G${gen}f${++side.k}`;
   }
   function mkInd(id, w, sigma, rec) {
-    const ind = { id, w, sigma, fit: 0, rec, gw: 0, gd: 0, gl: 0 };
+    const ind = { id, w, sigma, fit: 0, dr: 0, rec, gw: 0, gd: 0, gl: 0 };
     ind.mvT = (g, p) => pickMove(ind, g, p, EPS_TRAIN);
     ind.mvG = (g, p) => pickMove(ind, g, p, 0);
     return ind;
@@ -670,7 +856,8 @@
     const tl = { a: 0, d: 0, b: 0 }, mine = isA ? 1 : 2;
     const wk = 0.4 * side.wearMul, tot = side.patTot;
     const gp = new Map(), go = new Int32Array(cfg.n2);
-    let wearSum = 0, games = 0;
+    let wearSum = 0, games = 0, fkG = 0, atG = 0;
+    const drills = makeDrillSet(16);
     side.champEval = side.champ; side.champLost = false; side.champLosses = 0;
     for (const ind of side.pop) {
       let s = 0; ind.gw = ind.gd = ind.gl = 0;
@@ -683,6 +870,8 @@
         let sc = isA ? scoreA(r) : scoreB(r);
         if (sc > 0) sc *= 1 - wear;                    // quanto mais repetida a rota, menor o ganho
         s += sc; wearSum += wear; games++;
+        if (r.dbl[mine] > 0) fkG++;
+        if (r.maxC[mine] > 0) atG++;
         gp.set(key, (gp.get(key) || 0) + 1);
         if (fo >= 0) go[fo]++;
         if (r.winner === mine) ind.gw++;
@@ -690,7 +879,10 @@
         else { ind.gl++; if (ind === side.champEval) { side.champLost = true; side.champLosses++; } }
         if (isA && !o.rand) { if (r.winner === 1) tl.a++; else if (r.winner === 2) tl.b++; else tl.d++; }
       }
-      ind.fit = s / opps.length;
+      let dp = 0;
+      for (const d of drills) dp += drillPass(ind.w, d);
+      ind.dr = drills.length ? dp / drills.length : 0;
+      ind.fit = s / opps.length + (drills.length ? DRILL_W * (2 * ind.dr - 1) : 0);
     }
     if (!side.pop.includes(side.champEval)) side.champLost = true;   // salvaguarda
     // memória de padrões com esquecimento gradual (leve: poucas dezenas de chaves)
@@ -703,6 +895,7 @@
     let bc = -1, bv = 0;
     for (let c = 0; c < cfg.n2; c++) if (go[c] > bv) { bv = go[c]; bc = c; }
     side.openCell = bc; side.openShare = games ? bv / games : 0; side.wearAvg = games ? wearSum / games : 0;
+    side.forkRate = games ? fkG / games : 0; side.atkRate = games ? atG / games : 0;
     return tl;
   }
 
@@ -768,8 +961,12 @@
         out[bo + o] = src[bo + o];
       }
     }
+    for (let k = 0; k < NCH; k++) { const src = Math.random() < 0.5 ? a : b; if (src === b) fromB++; out[SKIP + k] = src[SKIP + k]; }
     return fromB;
   }
+
+  let dset = [], prCache = new Map();
+  const parentRate = p => { if (!prCache.has(p.id)) prCache.set(p.id, drillRate(p.w, dset)); return prCache.get(p.id); };
 
   function makeChild(side, p1, p2, boost) {
     const w = new Float32Array(GENOME);
@@ -779,10 +976,19 @@
     sigma = clamp(sigma * Math.exp(0.35 * gauss()), SIG_MIN, SIG_MAX);          // σ auto-adaptativo
     const pm = Math.min(0.5, BASE_PM * (boost ? 5 : 1) * Math.sqrt(side.mm * side.press));
     const sg = Math.min(1, sigma * (boost ? 2.5 : 1) * side.mm * side.press);
-    let ch = 0;
-    for (let i = 0; i < GENOME; i++) if (Math.random() < pm) { w[i] += gauss() * sg; ch++; }
+    // Filtro de reflexos: se a mutação piora demais o desempenho em posições de ameaça em relação ao pai,
+    // o filho é refeito (até 2 vezes) com mutação mais suave — a seleção protege o que já foi aprendido.
+    const base = Float32Array.from(w), pr = parentRate(p1);
+    let ch = 0, sgUse = sg, tries = 0;
+    for (; tries < 3; tries++) {
+      w.set(base); ch = 0;
+      const pmU = pm * Math.pow(0.7, tries);
+      for (let i = 0; i < GENOME; i++) if (Math.random() < (i >= SKIP ? Math.min(0.6, pmU * 6) : pmU)) { w[i] += gauss() * sgUse * (i >= SKIP ? 3 : 1); ch++; }
+      if (!dset.length || tries === 2 || drillRate(w, dset) >= pr - 0.15) break;
+      sgUse *= 0.5;
+    }
     const rec = { id: '', parents: cross ? [p1.id, p2.id] : [p1.id], kind: cross ? 'cross' : 'clone', gen, phase: seg.label,
-                  mut: ch, x2, sg, fit: null, status: 'EM AVALIAÇÃO', done: false };
+                  mut: ch, x2, sg: sgUse, retries: tries, fit: null, status: 'EM AVALIAÇÃO', done: false };
     const ind = newInd(side, w, sigma, rec);
     rec.id = ind.id;
     side.recs.push(rec);
@@ -798,6 +1004,7 @@
   }
 
   function breed(side, boost) {
+    dset = makeDrillSet(16); prCache = new Map();
     const sorted = side.sorted, pool = sorted.slice(0, Math.ceil(POP / 2));
     const next = sorted.slice(0, ELITE);
     let imm = boost ? Math.round(POP * 0.12) : 0;
@@ -830,6 +1037,12 @@
       if (playGame(RANDOM_PARTNER.mvT, B.champ.mvG, st).winner !== 1) bn++;
     }
     A.bench = aw / BENCH; B.bench = bn / BENCH;
+    const ds = makeDrillSet(45);
+    for (const s of [A, B]) {
+      const n = { block: 0, win: 0, fork: 0 }, ok = { block: 0, win: 0, fork: 0 };
+      for (const d of ds) { n[d.kind]++; ok[d.kind] += drillPass(s.champ.w, d); }
+      s.tacB = n.block ? ok.block / n.block : 0; s.tacW = n.win ? ok.win / n.win : 0; s.tacF = n.fork ? ok.fork / n.fork : 0;
+    }
     return { a: A.bench, b: B.bench };
   }
 
@@ -854,6 +1067,7 @@
     hist.push({ g: gen, ...lastTally });
     if (hist.length > 800) hist.shift();
     updatePressure();
+    if (gen % 10 === 0) log(`G${gen}: tática das campeãs — A bloqueia ameaça evidente em ${(A.tacB * 100).toFixed(0)}% e fecha vitória em ${(A.tacW * 100).toFixed(0)}%, cria ameaça dupla em ${(A.tacF * 100).toFixed(0)}% · B bloqueia ${(B.tacB * 100).toFixed(0)}%, fecha ${(B.tacW * 100).toFixed(0)}%, ameaça dupla ${(B.tacF * 100).toFixed(0)}%.`, 'gen');
 
     // marcos de adaptação total (nunca trocam a fase sozinhos)
     const T = thr();
@@ -1036,7 +1250,9 @@
     const sd = s => s.bred === null ? 'sem avaliação ainda' : s.bred ? '<span class="test">campeã perdeu → gerou descendentes</span>' : '<span class="ok">campeã invicta → sem descendentes</span>';
     const sl = s => `<b style="color:${s.tag === 'A' ? '#38bdf8' : '#f87171'}">Rede ${s.tag}</b>: ${sd(s)} · previsibilidade ${(s.pred * 100).toFixed(0)}%` +
       (s.openCell >= 0 ? ` · abertura mais usada: casa ${s.openCell + 1} (${(s.openShare * 100).toFixed(0)}%)` : '') +
-      ` · desgaste médio ${(s.wearAvg * 100).toFixed(0)}% · pressão ×${s.press.toFixed(2)}`;
+      ` · desgaste médio ${(s.wearAvg * 100).toFixed(0)}% · pressão ×${s.press.toFixed(2)}` +
+      (s.tacB === null ? '' : `<br>&nbsp;&nbsp;tática da campeã: bloqueia ameaça evidente <b>${(s.tacB * 100).toFixed(0)}%</b> · fecha vitória disponível <b>${(s.tacW * 100).toFixed(0)}%</b> · cria ameaça dupla <b>${(s.tacF * 100).toFixed(0)}%</b>`) +
+      `<br>&nbsp;&nbsp;iniciativa na geração: partidas com ameaça ${(s.atkRate * 100).toFixed(0)}% · com ameaça dupla ${(s.forkRate * 100).toFixed(0)}%`;
     const why = streak.key ? [streak.key.includes('D') ? `excesso de velha há ${streak.draw} gerações` : '', streak.key.includes('A') ? `domínio de A há ${streak.a} gerações` : '', streak.key.includes('B') ? `domínio de B há ${streak.b} gerações` : ''].filter(Boolean).join(' · ') : 'equilíbrio normal';
     $('stratInfo').innerHTML = sl(A) + '<br>' + sl(B) + `<br><span class="muted">Estado do ecossistema: ${why}</span>`;
     const bn = $('banner');
@@ -1048,7 +1264,7 @@
     const sig = s => (s.pop.reduce((a, i) => a + i.sigma, 0) / s.pop.length).toFixed(3);
     $('archInfo').innerHTML =
       `Arquitetura: <code>${SIZES.join(' → ')}</code> · LeakyReLU(${LEAK}) · He/Xavier · ${GENOME.toLocaleString('pt-BR')} pesos por rede.<br>` +
-      `Entrada: ${NCH} canais × ${cfg.n2} casas (minhas · oponente · livres · bloqueios · peça que some) + ${NCTX} escalares de contexto. Saída: 1 valor por casa.<br>` +
+      `Entrada: ${NCH} canais × ${cfg.n2} casas (minhas · oponente · livres · bloqueios · peça que some · ameaça do oponente · minha ameaça · potencial de linha · ameaça dupla minha · ameaça dupla do oponente) + ${NCTX} escalares de contexto. Saída: 1 valor por casa.<br>` +
       `População ${POP} por lado · elite ${ELITE} · torneio ${TOUR} · crossover por neurônio (${Math.round(P_CROSS * 100)}%) · σ auto-adaptativo · partidas espelhadas.<br>` +
       `A: σ médio ${sig(A)}, mutação adaptativa ×${A.mm.toFixed(2)}, pressão ×${A.press.toFixed(2)} · B: σ médio ${sig(B)}, ×${B.mm.toFixed(2)}, pressão ×${B.press.toFixed(2)} · pulso restante: ${pulseLeft} ger.<br>Descendentes só nascem quando a campeã do lado perde ao menos uma partida na geração.<br>` +
       `<span class="muted">O código das redes não tem regra de “ganhar” ou “bloquear”. O ambiente só informa as casas livres e o resultado da partida alimenta o fitness.</span>`;
@@ -1063,7 +1279,7 @@
       const pais = r.kind === 'cross' ? `Cruzamento ${r.parents[0]} × ${r.parents[1]}` : r.kind === 'clone' ? `Filho de ${r.parents[0]}` : `Novo indivíduo (${r.parents[0]})`;
       return `<li class="desc-item ${cls}"><b>${r.id}</b> · ${pais}<br>` +
         `<span class="muted">geração ${r.gen} · ${r.phase}</span><br>` +
-        `<span class="muted">${r.mut} sinapses alteradas (${(100 * r.mut / GENOME).toFixed(1)}%)${r.kind === 'cross' ? ', ' + r.x2 + ' herdadas do 2º pai' : ''}${r.kind !== 'imm' ? ' · intensidade σ=' + r.sg.toFixed(3) : ''}</span><br>` +
+        `<span class="muted">${r.mut} sinapses alteradas (${(100 * r.mut / GENOME).toFixed(1)}%)${r.kind === 'cross' ? ', ' + r.x2 + ' herdadas do 2º pai' : ''}${r.kind !== 'imm' ? ' · intensidade σ=' + r.sg.toFixed(3) : ''}${r.retries ? ' · refeito ' + r.retries + '× (perdia reflexos táticos)' : ''}</span><br>` +
         `fitness <b>${r.fit.toFixed(2)}</b> · <span class="${sc}">[${r.status}]</span></li>`;
     }).join('');
   }
@@ -1333,7 +1549,7 @@
   }
   function brainsJSON() {
     return JSON.stringify({
-      format: 'velha-evolutiva', version: 3, N: cfg.N, phase: cfg.key, gen, gensTotal, hidden: HID,
+      format: 'velha-evolutiva', version: 5, nch: NCH, nctx: NCTX, N: cfg.N, phase: cfg.key, gen, gensTotal, hidden: HID,
       champions: { A: { id: A.champ.id, sigma: A.champ.sigma, w: f32ToB64(A.champ.w) }, B: { id: B.champ.id, sigma: B.champ.sigma, w: f32ToB64(B.champ.w) } }
     });
   }
@@ -1352,15 +1568,14 @@
     try {
       const d = JSON.parse(text);
       if (d.format !== 'velha-evolutiva' || !d.champions) throw new Error('arquivo não reconhecido');
-      const oa = archFor(d.N);
+      const oa = archFor(d.N, d.nch || 5, d.nctx || 3, (d.version || 3) >= 5);
       const load = c => {
         let w = b64ToF32(c.w);
         if (w.length !== oa.genome) throw new Error('tamanho dos pesos não confere com a arquitetura');
-        if (d.N !== cfg.N) w = remapGenome(w, oa, cfg.N);
+        if (d.N !== cfg.N || oa.nch !== NCH || oa.nctx !== NCTX) w = remapGenome(w, oa, cfg.N);
         return w;
       };
       const wa = load(d.champions.A), wb = load(d.champions.B);
-      for (const ind of allInds()) void ind;
       seedSide(A, wa, clamp(d.champions.A.sigma, SIG_MIN, SIG_MAX), 'importada ' + d.champions.A.id);
       seedSide(B, wb, clamp(d.champions.B.sigma, SIG_MIN, SIG_MAX), 'importada ' + d.champions.B.id);
       openSeg('CÉREBROS IMPORTADOS');
