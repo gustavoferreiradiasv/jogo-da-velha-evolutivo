@@ -117,6 +117,11 @@
       </div>
 
       <div class="card" style="margin-top:12px">
+        <h2>Estratégia e pressão evolutiva</h2>
+        <div class="info" id="stratInfo">—</div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
         <h2>Adaptação (janela móvel das últimas 10 gerações)</h2>
         <div class="bar-row">
           <div class="bar-label"><span>Rede A · % de vitórias</span><b id="adA">—</b></div>
@@ -587,13 +592,15 @@
   // Peça 1 = Rede A (X), peça 2 = Rede B (O). 'starter' diz quem abre.
   function playGame(mvA, mvB, starter) {
     const g = newGame();
-    let piece = starter, threatA = 0, blocksB = 0;
+    let piece = starter, threatA = 0, blocksB = 0, ka = 0, na = 0, kb = 0, nb = 0, fa = -1, fb = -1;
     for (;;) {
       const m = piece === 1 ? mvA(g, 1) : mvB(g, 2);
+      if (piece === 1) { if (na === 0) fa = m; if (na < 3) { ka = ka * 26 + m + 1; na++; } }
+      else { if (nb === 0) fb = m; if (nb < 3) { kb = kb * 26 + m + 1; nb++; } }
       if (piece === 2 && isThreatCell(g.b, m, 1)) blocksB++;
       const r = applyMove(g, piece, m);
       if (piece === 1) { const t = threatCount(g.b, 1); if (t > threatA) threatA = t; }
-      if (r.done) return { winner: r.winner, moves: g.ply, threatA, blocksB, line: r.line };
+      if (r.done) return { winner: r.winner, moves: g.ply, threatA, blocksB, line: r.line, pa: ka, pb: kb, fa, fb };
       piece = 3 - piece;
     }
   }
@@ -614,8 +621,16 @@
    *  5. POPULAÇÕES
    * ===================================================================== */
   function mkSide(tag) {
-    return { tag, pop: [], champ: null, hall: [], reign: null, recs: [], sorted: [], stagn: 0, mm: 1, bench: null, kGen: -1, k: 0 };
+    const s = { tag, pop: [], champ: null, hall: [], reign: null, recs: [], sorted: [], stagn: 0, mm: 1, bench: null, kGen: -1, k: 0, champEval: null, bred: null };
+    resetPatterns(s);
+    return s;
   }
+  // memória leve de padrões estratégicos (aberturas/rotas) e pressões evolutivas de cada lado
+  function resetPatterns(s) {
+    s.pat = new Map(); s.patTot = 0; s.pred = 0; s.openCell = -1; s.openShare = 0; s.wearAvg = 0;
+    s.press = 1; s.wearMul = 1; s.champLost = false; s.champLosses = 0; s.bred = null;
+  }
+  let streak = { draw: 0, a: 0, b: 0, key: '' };
   const A = mkSide('A'), B = mkSide('B');
   let gen = 0, gensTotal = 0, pulseLeft = 0;
 
@@ -633,7 +648,7 @@
 
   function initSide(side) {
     side.recs = []; side.hall = []; side.sorted = []; side.reign = null;
-    side.stagn = 0; side.mm = 1; side.bench = null; side.kGen = -1; side.k = 0;
+    side.stagn = 0; side.mm = 1; side.bench = null; side.kGen = -1; side.k = 0; resetPatterns(side);
     side.pop = [];
     for (let i = 0; i < POP; i++) side.pop.push(newInd(side, initGenome(1), 0.08, null));
     side.champ = side.pop[0];
@@ -649,19 +664,45 @@
     return list;
   }
 
+  // Avalia a população. Também: (1) detecta se a campeã atual perdeu alguma partida;
+  // (2) aplica desgaste à recompensa de padrões muito repetidos (rotas = 3 primeiras jogadas do lado).
   function evaluateSide(side, opps, isA) {
     const tl = { a: 0, d: 0, b: 0 }, mine = isA ? 1 : 2;
+    const wk = 0.4 * side.wearMul, tot = side.patTot;
+    const gp = new Map(), go = new Int32Array(cfg.n2);
+    let wearSum = 0, games = 0;
+    side.champEval = side.champ; side.champLost = false; side.champLosses = 0;
     for (const ind of side.pop) {
       let s = 0; ind.gw = ind.gd = ind.gl = 0;
       for (let i = 0; i < opps.length; i++) {
         const o = opps[i], st = starterFor(i);
         const r = isA ? playGame(ind.mvT, o.mvT, st) : playGame(o.mvT, ind.mvT, st);
-        s += isA ? scoreA(r) : scoreB(r);
-        if (r.winner === mine) ind.gw++; else if (r.winner === 0) ind.gd++; else ind.gl++;
+        const key = isA ? r.pa : r.pb, fo = isA ? r.fa : r.fb;
+        const share = tot > 0 ? (side.pat.get(key) || 0) / tot : 0;
+        const wear = Math.min(0.6, wk * share);
+        let sc = isA ? scoreA(r) : scoreB(r);
+        if (sc > 0) sc *= 1 - wear;                    // quanto mais repetida a rota, menor o ganho
+        s += sc; wearSum += wear; games++;
+        gp.set(key, (gp.get(key) || 0) + 1);
+        if (fo >= 0) go[fo]++;
+        if (r.winner === mine) ind.gw++;
+        else if (r.winner === 0) ind.gd++;
+        else { ind.gl++; if (ind === side.champEval) { side.champLost = true; side.champLosses++; } }
         if (isA && !o.rand) { if (r.winner === 1) tl.a++; else if (r.winner === 2) tl.b++; else tl.d++; }
       }
       ind.fit = s / opps.length;
     }
+    if (!side.pop.includes(side.champEval)) side.champLost = true;   // salvaguarda
+    // memória de padrões com esquecimento gradual (leve: poucas dezenas de chaves)
+    for (const [k, v] of side.pat) { const nv = v * 0.85; if (nv < 0.02) side.pat.delete(k); else side.pat.set(k, nv); }
+    for (const [k, v] of gp) side.pat.set(k, (side.pat.get(k) || 0) + v);
+    let t = 0; for (const v of side.pat.values()) t += v;
+    side.patTot = t;
+    let pred = 0; for (const v of side.pat.values()) pred += (v / t) * (v / t);
+    side.pred = pred;
+    let bc = -1, bv = 0;
+    for (let c = 0; c < cfg.n2; c++) if (go[c] > bv) { bv = go[c]; bc = c; }
+    side.openCell = bc; side.openShare = games ? bv / games : 0; side.wearAvg = games ? wearSum / games : 0;
     return tl;
   }
 
@@ -690,7 +731,7 @@
     if (top !== prev) {
       side.stagn = 0; side.mm = 1;
       if (top.rec) log(`G${gen}: ${top.id} (${top.rec.parents.join(' × ')}) assumiu a Rede ${side.tag} · fitness ${top.fit.toFixed(2)} · ${top.rec.mut} sinapses mutadas.`, 'champ', 'log-champ');
-    } else {
+    } else if (side.champLost) {
       side.stagn++;
       if (side.stagn % 15 === 0 && side.mm < 4) {
         side.mm = Math.min(4, side.mm * 1.3);
@@ -736,8 +777,8 @@
     const x2 = cross ? crossover(p1.w, p2.w, w) : (w.set(p1.w), 0);
     let sigma = cross ? Math.sqrt(p1.sigma * p2.sigma) : p1.sigma;
     sigma = clamp(sigma * Math.exp(0.35 * gauss()), SIG_MIN, SIG_MAX);          // σ auto-adaptativo
-    const pm = Math.min(0.5, BASE_PM * (boost ? 5 : 1) * Math.sqrt(side.mm));
-    const sg = Math.min(1, sigma * (boost ? 2.5 : 1) * side.mm);
+    const pm = Math.min(0.5, BASE_PM * (boost ? 5 : 1) * Math.sqrt(side.mm * side.press));
+    const sg = Math.min(1, sigma * (boost ? 2.5 : 1) * side.mm * side.press);
     let ch = 0;
     for (let i = 0; i < GENOME; i++) if (Math.random() < pm) { w[i] += gauss() * sg; ch++; }
     const rec = { id: '', parents: cross ? [p1.id, p2.id] : [p1.id], kind: cross ? 'cross' : 'clone', gen, phase: seg.label,
@@ -812,6 +853,7 @@
     lastTally = { a: tl.a / tot, d: tl.d / tot, b: tl.b / tot };
     hist.push({ g: gen, ...lastTally });
     if (hist.length > 800) hist.shift();
+    updatePressure();
 
     // marcos de adaptação total (nunca trocam a fase sozinhos)
     const T = thr();
@@ -828,7 +870,42 @@
       log(`Adaptação Total Concluída — Aguardando próximo desafio manual. A simulação continua na fase atual.`, 'mile', 'log-mile');
     }
     log(`G${gen} concluída · A ${(tl.a / tot * 100).toFixed(0)}% / velha ${(tl.d / tot * 100).toFixed(0)}% / B ${(tl.b / tot * 100).toFixed(0)}% · fitness campeãs A ${A.champ.fit.toFixed(2)} · B ${B.champ.fit.toFixed(2)}${boost ? ' · ⚡pulso' : ''}`, 'gen');
-    breed(A, boost); breed(B, boost);
+    for (const s of [A, B]) {
+      if (s.wearAvg >= 0.10) log(`G${gen}: desgaste por estratégia repetida na Rede ${s.tag} — recompensa média reduzida em ${(s.wearAvg * 100).toFixed(0)}% (previsibilidade ${(s.pred * 100).toFixed(0)}%, abertura mais usada: casa ${s.openCell + 1} em ${(s.openShare * 100).toFixed(0)}% das partidas).`, 'gen');
+      if (s.champLost) {
+        log(`G${gen}: a campeã ${s.champEval.id} da Rede ${s.tag} perdeu ${s.champLosses} partida(s) — gerando ${POP - ELITE} descendentes para a Rede ${s.tag}.`, 'gen');
+        breed(s, boost); s.bred = true;
+      } else if (boost) {
+        log(`G${gen}: a campeã ${s.champEval.id} da Rede ${s.tag} ficou invicta, mas o pulso de mutação manual força a criação de descendentes.`, 'gen');
+        breed(s, boost); s.bred = true;
+      } else {
+        s.bred = false;
+        log(`G${gen}: a campeã ${s.champEval.id} da Rede ${s.tag} permaneceu invicta — nenhum descendente gerado para a Rede ${s.tag} nesta geração.`, 'gen');
+      }
+    }
+  }
+
+  // Excesso de velha ou de domínio unilateral por várias gerações seguidas → pressão gradual
+  function updatePressure() {
+    const T = 0.6, t = lastTally, over = n => Math.max(0, n - 4);
+    streak.draw = t.d >= T ? streak.draw + 1 : 0;
+    streak.a = t.a >= T ? streak.a + 1 : 0;
+    streak.b = t.b >= T ? streak.b + 1 : 0;
+    let pA = 1, pB = 1, wA = 1, wB = 1;
+    if (streak.draw > 4) pA = pB = Math.min(2.5, 1 + 0.12 * over(streak.draw));
+    if (streak.a > 4) { pB = Math.max(pB, Math.min(2.5, 1 + 0.12 * over(streak.a))); wA = Math.min(2.5, 1 + 0.2 * over(streak.a)); }
+    if (streak.b > 4) { pA = Math.max(pA, Math.min(2.5, 1 + 0.12 * over(streak.b))); wB = Math.min(2.5, 1 + 0.2 * over(streak.b)); }
+    A.press = pA; B.press = pB; A.wearMul = wA; B.wearMul = wB;
+    const key = (streak.draw > 4 ? 'D' : '') + (streak.a > 4 ? 'A' : '') + (streak.b > 4 ? 'B' : '');
+    if (key !== streak.key) {
+      if (!key) log(`G${gen}: equilíbrio restabelecido — pressão evolutiva extra desativada.`, 'gen');
+      if (key.includes('D')) log(`G${gen}: excesso de velha (${streak.draw} gerações seguidas com ≥60% de empates) — pressão de variação ×${pA.toFixed(2)} nas duas redes.`, 'gen');
+      if (key.includes('A')) log(`G${gen}: domínio unilateral da Rede A (${streak.a} gerações) — desgaste da repetição ×${wA.toFixed(2)} na A e pressão de adaptação ×${pB.toFixed(2)} na B.`, 'gen');
+      if (key.includes('B')) log(`G${gen}: domínio unilateral da Rede B (${streak.b} gerações) — desgaste da repetição ×${wB.toFixed(2)} na B e pressão de adaptação ×${pA.toFixed(2)} na A.`, 'gen');
+      streak.key = key;
+    } else if (key && gen % 10 === 0) {
+      log(`G${gen}: pressão evolutiva mantida (${key.includes('D') ? 'excesso de velha' : 'domínio unilateral'}): A ×${pA.toFixed(2)} · B ×${pB.toFixed(2)}.`, 'gen');
+    }
   }
 
   /* =====================================================================
@@ -854,6 +931,7 @@
             wa: [], wb: [], tA: 0, tD: 0, tB: 0, snap: { A: snapSide(A), B: snapSide(B) } };
     segs.push(seg);
     marks.push({ g: gen });
+    resetPatterns(A); resetPatterns(B); streak = { draw: 0, a: 0, b: 0, key: '' };
     log(`▶ ${why}: ${seg.label} — ${cfg.N}x${cfg.N}, vence com ${cfg.win} em linha.`, 'phase', 'log-phase');
   }
   function restoreSide(side, sn) {
@@ -955,6 +1033,12 @@
         : `Ainda adaptando (${Math.min(w.length, WINDOW)}/${WINDOW} gerações na janela; meta ${Math.round(thr() * 100)}%)`) +
         ` · campeã ${s.champ.id}`;
     }
+    const sd = s => s.bred === null ? 'sem avaliação ainda' : s.bred ? '<span class="test">campeã perdeu → gerou descendentes</span>' : '<span class="ok">campeã invicta → sem descendentes</span>';
+    const sl = s => `<b style="color:${s.tag === 'A' ? '#38bdf8' : '#f87171'}">Rede ${s.tag}</b>: ${sd(s)} · previsibilidade ${(s.pred * 100).toFixed(0)}%` +
+      (s.openCell >= 0 ? ` · abertura mais usada: casa ${s.openCell + 1} (${(s.openShare * 100).toFixed(0)}%)` : '') +
+      ` · desgaste médio ${(s.wearAvg * 100).toFixed(0)}% · pressão ×${s.press.toFixed(2)}`;
+    const why = streak.key ? [streak.key.includes('D') ? `excesso de velha há ${streak.draw} gerações` : '', streak.key.includes('A') ? `domínio de A há ${streak.a} gerações` : '', streak.key.includes('B') ? `domínio de B há ${streak.b} gerações` : ''].filter(Boolean).join(' · ') : 'equilíbrio normal';
+    $('stratInfo').innerHTML = sl(A) + '<br>' + sl(B) + `<br><span class="muted">Estado do ecossistema: ${why}</span>`;
     const bn = $('banner');
     if (seg.done) { bn.style.display = 'block'; bn.textContent = 'Adaptação Total Concluída — Aguardando próximo desafio manual'; }
     else bn.style.display = 'none';
@@ -966,7 +1050,7 @@
       `Arquitetura: <code>${SIZES.join(' → ')}</code> · LeakyReLU(${LEAK}) · He/Xavier · ${GENOME.toLocaleString('pt-BR')} pesos por rede.<br>` +
       `Entrada: ${NCH} canais × ${cfg.n2} casas (minhas · oponente · livres · bloqueios · peça que some) + ${NCTX} escalares de contexto. Saída: 1 valor por casa.<br>` +
       `População ${POP} por lado · elite ${ELITE} · torneio ${TOUR} · crossover por neurônio (${Math.round(P_CROSS * 100)}%) · σ auto-adaptativo · partidas espelhadas.<br>` +
-      `A: σ médio ${sig(A)}, mutação adaptativa ×${A.mm.toFixed(2)} · B: σ médio ${sig(B)}, ×${B.mm.toFixed(2)} · pulso restante: ${pulseLeft} ger.<br>` +
+      `A: σ médio ${sig(A)}, mutação adaptativa ×${A.mm.toFixed(2)}, pressão ×${A.press.toFixed(2)} · B: σ médio ${sig(B)}, ×${B.mm.toFixed(2)}, pressão ×${B.press.toFixed(2)} · pulso restante: ${pulseLeft} ger.<br>Descendentes só nascem quando a campeã do lado perde ao menos uma partida na geração.<br>` +
       `<span class="muted">O código das redes não tem regra de “ganhar” ou “bloquear”. O ambiente só informa as casas livres e o resultado da partida alimenta o fitness.</span>`;
   }
 
@@ -1175,6 +1259,7 @@
     restoreSide(A, seg.snap.A); restoreSide(B, seg.snap.B);
     Object.assign(seg, { gens: 0, adaptA: null, adaptB: null, done: false, wa: [], wb: [], tA: 0, tD: 0, tB: 0 });
     pulseLeft = 0; lastTally = null; marks.push({ g: gen });
+    resetPatterns(A); resetPatterns(B); streak = { draw: 0, a: 0, b: 0, key: '' };
     log(`↺ Fase reiniciada: cérebros restaurados ao início de “${seg.label}”.`, 'phase', 'log-phase');
     demoN = 0; startDemo(); renderAll();
   }
